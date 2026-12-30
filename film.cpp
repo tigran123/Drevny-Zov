@@ -120,7 +120,8 @@ struct Frame {
   float swell=pulse(q,1,12,14,22),night=pulse(q,15,21,24,33);
   float crest=sm(q,40,57),angle=.015f+.21f*sinf(q*.089f);
   float peak=1+.32f*a.midSlow+.18f*a.kick;
-  int w=mid.w,h=mid.h,N=280*K;
+  // Twice the original 280 slices: steep folds showed them as stripes.
+  int w=mid.w,h=mid.h,N=560*K;
   float tr=q*.113f,p=cosf(tr),dr=.14f*q;
   float gx=.35f*cosf(q*.115f+.8f),gy=.034f*sinf(q*.36f)+.036f;
   float gold=.065f+.065f*swell+.85f*ember;
