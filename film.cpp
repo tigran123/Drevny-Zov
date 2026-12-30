@@ -62,6 +62,9 @@ inline float mist(float x,float y){
 // so K samples replace one along each parameter in a taller frame. Lines and
 // dust stay on the original lattice, and K=1 gives the original picture.
 static int fineness=0;
+// The shutter is open for this part of the time between two frames, centred
+// on the time of the frame. At 0 a frame shows a single instant.
+static float shutter=.5f;
 struct Frame {
  int W,H;float t,U;Control a; Tint tint;
  Screen full,mid,low,fog,haze;
@@ -71,7 +74,14 @@ struct Frame {
   K=fineness?fineness:max(1,(int)ceilf(U-.001f));
   fill=1.f/(K*K);
  }
+ // Dust, lines, suns and stars are drawn sharp at full size. With an open
+ // shutter they are taped instead and drawn by sweep(). mark() opens a group.
+ enum {MARK,DUST,LINE,SUN,STAR};
+ struct Stroke{int kind,id;float x=0,y=0,x1=0,y1=0,s=0,r=0;RGB c;};
+ vector<Stroke>* tape=nullptr;
+ void mark(int id){if(tape)tape->push_back({MARK,id});}
  void sun(float x,float y,float power,float rad,RGB col){
+  if(tape){tape->push_back({SUN,0,x,y,0,0,power,rad,col});return;}
   if(power<=.0001f)return;
   float X=x*H+W*.5f,Y=(.5f-y)*H,r=rad*U;
   star(full,{X,Y,0},power,U,col,rad);
@@ -85,16 +95,112 @@ struct Frame {
  }
  void dust(float x,float y,float e,RGB c,float s=.5f){
   float X=x*H+W*.5f,Y=(.5f-y)*H;
+  if(tape){tape->push_back({DUST,0,X,Y,0,0,s*U,0,c*(e*U*U)});return;}
   if(s*U<.65f)full.point(X,Y,c*(e*U*U));
   else full.spot(X,Y,s*U,c*(e*U*U));
  }
  void line(V a,V b,RGB c,float radius=1){
   float x=W*.5f+a.x*H,y=H*(.5f-a.y),dx=(b.x-a.x)*H,dy=(a.y-b.y)*H;
+  if(tape){tape->push_back({LINE,0,x,y,x+dx,y+dy,0,0,c*(radius*U)});return;}
   float l=sqrtf(dx*dx+dy*dy);
   if(l<.001f||l>H*.2f)return;
   int n=int(1.32f*l)+1;
   c=c*(radius*U*l/n);
   for(int i=0;i<n;i++){float h=(i+.5f)/n;full.point(x+h*dx,y+h*dy,c);}
+ }
+ void flare(float X,float Y,float gain,RGB tone,float rad){
+  if(tape){tape->push_back({STAR,0,X,Y,0,0,gain,rad,tone});return;}
+  star(full,{X,Y,0},gain,U,tone,rad);
+ }
+ // One taped stroke between its positions at the two instants. It moves in a
+ // straight line and leaves its light evenly along the way. w is its share.
+ void stroke(const Stroke& a,const Stroke& b,float w){
+  const float far=H*.2f;
+  switch(a.kind){
+  case DUST:{
+   auto grain=[&](float x,float y,RGB e){if(a.s<.65f)full.point(x,y,e);else full.spot(x,y,a.s,e);};
+   float dx=b.x-a.x,dy=b.y-a.y,l=sqrtf(dx*dx+dy*dy);
+   // A jump is not a motion.
+   if(l>far){grain(a.x,a.y,a.c*(.5f*w));grain(b.x,b.y,b.c*(.5f*w));break;}
+   // Grains closer together than their own size merge into a streak.
+   int n=1+int(a.s<.65f?1.32f*l:l/(.6f*a.s));
+   RGB e=(a.c+b.c)*(.5f*w/n);
+   for(int i=0;i<n;i++){float h=(i+.5f)/n;grain(a.x+h*dx,a.y+h*dy,e);}
+   break;}
+  case LINE:{
+   // c is the light per pixel of length, as in line().
+   auto segment=[&](float x,float y,float x1,float y1,RGB c){
+    float dx=x1-x,dy=y1-y,l=sqrtf(dx*dx+dy*dy);
+    if(l<.001f||l>far)return false;
+    int n=int(1.32f*l)+1;
+    c=c*(l/n);
+    for(int i=0;i<n;i++){float h=(i+.5f)/n;full.point(x+h*dx,y+h*dy,c);}
+    return true;
+   };
+   float travel=sqrtf(max(sq(b.x-a.x)+sq(b.y-a.y),sq(b.x1-a.x1)+sq(b.y1-a.y1)));
+   if(travel>far){
+    segment(a.x,a.y,a.x1,a.y1,a.c*(.5f*w));
+    segment(b.x,b.y,b.x1,b.y1,b.c*(.5f*w));
+    break;
+   }
+   int m=1+int(1.32f*travel);
+   for(int k=0;k<m;k++){
+    float h=(k+.5f)/m;
+    segment(mix(a.x,b.x,h),mix(a.y,b.y,h),mix(a.x1,b.x1,h),mix(a.y1,b.y1,h),mix(a.c,b.c,h)*(w/m));
+   }
+   break;}
+  case SUN:{
+   vector<Stroke>* keep=tape;tape=nullptr;
+   sun(.5f*(a.x+b.x),.5f*(a.y+b.y),.5f*(a.s+b.s)*w,.5f*(a.r+b.r),(a.c+b.c)*.5f);
+   tape=keep;
+   break;}
+  case STAR:
+   star(full,{.5f*(a.x+b.x),.5f*(a.y+b.y),0},.5f*(a.s+b.s)*w,U,(a.c+b.c)*.5f,.5f*(a.r+b.r));
+   break;
+  }
+ }
+ // Strokes are matched by their order within a group. A group that is on one
+ // tape only, or differs in size, is drawn unswept, half at each instant.
+ void sweep(vector<Stroke>& A,vector<Stroke>& B){
+  struct Group{int id;size_t from,to;bool used;};
+  auto groups=[](vector<Stroke>& T){
+   vector<Group> g;
+   for(size_t i=0;i<T.size();i++)if(T[i].kind==MARK){
+    if(!g.empty())g.back().to=i;
+    g.push_back({T[i].id,i+1,T.size(),false});
+   }
+   return g;
+  };
+  auto first=groups(A),second=groups(B);
+  for(auto& p:first){
+   Group* q=nullptr;
+   for(auto& c:second)if(!c.used&&c.id==p.id){q=&c;break;}
+   if(q)q->used=true;
+   size_t n=p.to-p.from;
+   bool pair=q&&q->to-q->from==n;
+   for(size_t k=0;pair&&k<n;k++)pair=A[p.from+k].kind==B[q->from+k].kind;
+   if(pair)for(size_t k=0;k<n;k++)stroke(A[p.from+k],B[q->from+k],1);
+   else{
+    for(size_t k=p.from;k<p.to;k++)stroke(A[k],A[k],.5f);
+    if(q)for(size_t k=q->from;k<q->to;k++)stroke(B[k],B[k],.5f);
+   }
+  }
+  for(auto& q:second)if(!q.used)for(size_t k=q.from;k<q.to;k++)stroke(B[k],B[k],.5f);
+ }
+ // The scene is drawn at the instants the shutter opens and closes. Surfaces
+ // are smooth over the distance they travel in between, and each instant gives
+ // half of their light. They alone fill the reduced screens. What is sharp is
+ // taped at both instants and swept from the one position to the other.
+ void expose(){
+  float centre=t,half=.5f*shutter/fps;
+  vector<Stroke> open,close;
+  open.reserve(1<<20);close.reserve(1<<20);
+  t=centre-half;tape=&open;composite();
+  t=centre+half;tape=&close;composite();
+  t=centre;tape=nullptr;
+  for(Screen* s:{&mid,&low,&fog,&haze})for(auto& p:s->pix)p=p*.5f;
+  sweep(open,close);
+  fade=sm(t,0,1.55f);
  }
  void space(float v=1){
   RNG g{813526};
@@ -109,7 +215,7 @@ struct Frame {
    RGB tone=mix(ice,silk,gl);
    float bright=(.015f+.12f*quart(mag)+1.27f*powf(mag,55))*(.64f+.31f*sinf(phase+t*(.25f+z))+.32f*a.metal)*v;
    dust(x,y,bright,tone,.25f+.44f*mag*z);
-   if(mag>.986f)star(full,{W*.5f+x*H,H*(.5f-y),0},bright*.154f,U,tone,.68f+.46f*z);
+   if(mag>.986f)flare(W*.5f+x*H,H*(.5f-y),bright*.154f,tone,.68f+.46f*z);
   }
  }
  // A slowly drifting volume: integrate a height-localized Gaussian mixture
@@ -431,8 +537,11 @@ struct Frame {
   float speak=sm(t,135,140);
   float answer=sm(t,149,154);
   float p=v*.20f;
+  mark(21);
   sphere(L,radius,p,.014f+.055f*warmth+.88f*answer,gain*glow*(1-.51f*answer),.5f);
+  mark(22);
   sphere(R,radius*birth,p+(1-answer)*3.41f,.79f+warmth*.16f,birth*gain*glow*(1-.51f*answer),.5f);
+  mark(23);
   if(birth>0 && meet<1){
    RNG seed{71348};
    // An echo travels to the other sphere, returning changed.
@@ -617,6 +726,7 @@ struct Frame {
   // Material rings and dust are fixed in space. The camera moves past them.
   for(int j=-6;j<=40;j++){
    float level=(j+.25f)/.83f,depth=level-speed;
+   mark(400+j);
    if(depth<.62f||depth>=15.f)continue;
    RNG g{(uint32_t)(55438+j*239)};
    float strength=1.42f*amp*sm(depth,.62f,1.15f)*(1-sm(depth,8,15));
@@ -640,6 +750,7 @@ struct Frame {
     }
    }
   }
+  mark(41);
   sun(originX,originY,gain*(5+3*a.word+1.7f*a.kick+7*land),2.4f+land*3,warm);
  }
  // A branched minimal immersion, in the associated family of
@@ -707,15 +818,15 @@ struct Frame {
   }
  }
  void composite(){
-  space();
-  if(t<62)sea(t,1-sm(t,54,62));
-  if(t>=54 && t<107)ribbon(pulse(t,54,59.7,97.6,107),3);
-  if(t>97 && t<157)twin(pulse(t,97,104,153.5,157));
-  if(t>154 && t<200)ribbon(pulse(t,154,156.4,194,200),2);
-  if(t>194 && t<223)vigil(pulse(t,194,198,217.4,223));
-  if(t>216 && t<253)ascent(pulse(t,216,222,246,253));
-  if(t>246 && t<283)blossom(pulse(t,246,252,276,283));
-  if(t>276 && t<313)ribbon(pulse(t,276,282,310.35,312.65),7);
+  mark(1);space();
+  mark(2);if(t<62)sea(t,1-sm(t,54,62));
+  mark(3);if(t>=54 && t<107)ribbon(pulse(t,54,59.7,97.6,107),3);
+  mark(4);if(t>97 && t<157)twin(pulse(t,97,104,153.5,157));
+  mark(5);if(t>154 && t<200)ribbon(pulse(t,154,156.4,194,200),2);
+  mark(6);if(t>194 && t<223)vigil(pulse(t,194,198,217.4,223));
+  mark(7);if(t>216 && t<253)ascent(pulse(t,216,222,246,253));
+  mark(8);if(t>246 && t<283)blossom(pulse(t,246,252,276,283));
+  mark(9);if(t>276 && t<313)ribbon(pulse(t,276,282,310.35,312.65),7);
   fade=sm(t,0,1.55f);
  }
  // Linear HDR compositing with a seven-level bloom pyramid.
@@ -748,7 +859,8 @@ struct Frame {
 vector<unsigned char> film(int w,int f){
  // The finale fades in from 05:10 and stands alone from 05:13.
  if(f>=313*fps)return render(w,f);
- Frame b(w,f);b.composite();
+ Frame b(w,f);
+ if(shutter>0)b.expose();else b.composite();
  auto rgb=b.output();
  if(f>=310*fps){
   auto thread=render(w,f);
@@ -763,19 +875,23 @@ int main(int argc,char** argv){
  for(auto& a:music)if(fscanf(file,"%f%f%f%f%f%f%f%f%f",&a.bass,&a.mid,&a.hi,&a.loSlow,&a.midSlow,&a.hiSlow,&a.kick,&a.word,&a.metal)!=9)return 3;
  fclose(file);
  float tintStrength=1.f;
- if(const char* setting=getenv("ZOV_TINT")){
+ auto number=[](const char* name,double top,float& value){
+  const char* setting=getenv(name);
+  if(!setting)return true;
   char *end=nullptr;
   double v=strtod(setting,&end);
   // The finite check must survive compilation using -ffast-math.
   uint64_t bits=0;
   static_assert(sizeof(v)==sizeof(bits),"Expected an IEEE binary64 double");
   memcpy(&bits,&v,sizeof(bits));
-  if(end==setting||*end||((bits>>52)&2047)==2047||v<0||v>1.4){
-   fprintf(stderr,"ZOV_TINT must be a number in [0, 1.4]\n");
-   return 6;
+  if(end==setting||*end||((bits>>52)&2047)==2047||v<0||v>top){
+   fprintf(stderr,"%s must be a number in [0, %g]\n",name,top);
+   return false;
   }
-  tintStrength=float(v);
- }
+  value=float(v);
+  return true;
+ };
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter))return 6;
  if(const char* setting=getenv("ZOV_FINE")){
   char *end=nullptr;
   long v=strtol(setting,&end,10);
