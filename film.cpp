@@ -57,11 +57,19 @@ inline float mist(float x,float y){
 }
 // Additive emission in an optically thin medium. A MIP stack stores density
 // kernels at increasing scales projected onto the image plane.
+// The surfaces are clouds of samples. Their lattices were chosen at 720 lines,
+// so K samples replace one along each parameter in a taller frame. Lines and
+// dust stay on the original lattice, and K=1 gives the original picture.
+static int fineness=0;
 struct Frame {
  int W,H;float t,U;Control a; Tint tint;
  Screen full,mid,low,fog,haze;
  float fade=1;
- Frame(int w,int f):W(w),H(w*9/16),t((f+.5f)/24),U(H/720.f),a(ctrl[f]),tint(palette[f]),full(W,H),mid(W/2,H/2),low(W/4,H/4),fog(W/8,H/8),haze(W/16,H/16){}
+ int K=1;float fill=1;
+ Frame(int w,int f):W(w),H(w*9/16),t((f+.5f)/24),U(H/720.f),a(ctrl[f]),tint(palette[f]),full(W,H),mid(W/2,H/2),low(W/4,H/4),fog(W/8,H/8),haze(W/16,H/16){
+  K=fineness?fineness:max(1,(int)ceilf(U-.001f));
+  fill=1.f/(K*K);
+ }
  void sun(float x,float y,float power,float rad,RGB col){
   if(power<=.0001f)return;
   float X=x*H+W*.5f,Y=(.5f-y)*H,r=rad*U;
@@ -112,7 +120,7 @@ struct Frame {
   float swell=pulse(q,1,12,14,22),night=pulse(q,15,21,24,33);
   float crest=sm(q,40,57),angle=.015f+.21f*sinf(q*.089f);
   float peak=1+.32f*a.midSlow+.18f*a.kick;
-  int w=mid.w,h=mid.h,N=280;
+  int w=mid.w,h=mid.h,N=280*K;
   float tr=q*.113f,p=cosf(tr),dr=.14f*q;
   float gx=.35f*cosf(q*.115f+.8f),gy=.034f*sinf(q*.36f)+.036f;
   float gold=.065f+.065f*swell+.85f*ember;
@@ -217,7 +225,7 @@ struct Frame {
   if(n==7)arm=.39f+.14f*sm(dt,13,24);
   float phi=phase*.74f+.23f;
   View cam(.378f*sinf(.173f*dt-.92f),pitch,roll,radi,.245f,.042f*sinf(.21f*dt),.013f*cosf(.38f*dt));
-  int N=(n==7?2880:2280)/J, M=124;
+  int N=(n==7?2880:2280)/J*K, M=124, MM=M*K;
   float wind=dt*.18f;
   // Keep the entrance and exit. No bass displacement, even at the edges.
   float expand=(n==3?.60f:.618f)+.47f*open;
@@ -259,11 +267,11 @@ struct Frame {
     float base=amp*energy*(.79f+.39f*z);
     float x0=.59f*sr(b-.72f*wind)+.52f*caust +.158f*sinf(ang-wind);
     float v0=.21f*sinf(2*b+phase);
-    float lumi=base*(.29f+1.45f*radi)*H*H/(N*M*J);
-    for(int j=0;j<=M+22;j++){
-     bool edge=j>M;
-     float v=edge? (j-M-1)/10.5f-1 : 2.f*j/M-1;
-     if(edge && j==M+22)v=.96f;
+    float lumi=base*(.29f+1.45f*radi)*H*H/(N*MM*J);
+    for(int j=0;j<=MM+22;j++){
+     bool edge=j>MM;
+     float v=edge? (j-MM-1)/10.5f-1 : 2.f*j/MM-1;
+     if(edge && j==MM+22)v=.96f;
      float k=1-v*v,qv=2.8f*v+v0;
      V model=c+A*v+F*(v*v*.43f+.14f*sinf(qv*2+b*2-.76f*wind));
      V p=cam.project(model);
@@ -279,14 +287,15 @@ struct Frame {
       float density=(.119f*k+.058f+.063f*stripe+.73f*line1+.36f*line2);
       glow(p,col*(lumi*density),true);
      }
-     if(edge||j==M||j==0){
+     if(edge||j==MM||j==0){
+      int l=j<MM?0:j-MM+M;
       float power=(edge?.068f:.75f)*(.47f+.65f*sr(v*19+ang*4+rot))+line1*.10f;
-      if(j==M+22)power=.27f;
-      if(i)line(prev[j],p,col*(base*power*(.93f+.62f*a.hi)));
-      prev[j]=p;
+      if(j==MM+22)power=.27f;
+      if(i)line(prev[l],p,col*(base*power*(.93f+.62f*a.hi)));
+      prev[l]=p;
      }
     }
-    for(int d=0;d<6;d++){
+    if(i%K==0)for(int d=0;d<6;d++){
       float rv=rng.gau(),rv1=rng.gau(),e=rng.num();
       V p=cam.project(c+A*rv+F*(rv1*(.51f+.22f*cosf(wind+4*rv))+rv*rv*.27f));
       float factor=(.046f+.61f*quart(e)+3*quart(quart(e)))*(.34f+.64f*a.metal)*sr(dt*.8f+7*rv);
@@ -466,29 +475,41 @@ struct Frame {
    }
    return h;
   };
-  int N=280;
+  // Every K-th ring is one of the original 280 and carries a line and dust.
+  int N=280,P=620*K;
+  float zprev=0;
   for(int j=1;j<=N;j++){
-   float r=1.46f*j/N;
-   float wave=ripple(r);
-   float excite=abs(wave)*30;
-   float z0=g.num();
-   V prev;
-   for(int i=0;i<=620;i++){
-    float theta=TAU*i/620;
-    float x=r*cosf(theta),z=r*sinf(theta);
-    float curl=sr(s*.34f+4*x+2*cosf(3*theta+.42f*s)+r*16);
-    float y=wave+.023f*curl*r+.018f*sinf(4*x+5*z+.57f*s)*r;
-    V q=cam.project({x,y,z});
-    float fl=fastbell(x*7/(.62f+r));
-    float intensity=amp*1.36f*sq(1-r*.684f)*(.17f+excite+.78f*sq(curl))*(.12f+.88f*z0);
-    RGB tone=mix(mix(marine,pool,.68f*curl),mix(saffron,glint,r*.58f),sat(fl*(.53f+.51f*dawn)+.29f*dawn));
-    float e=intensity*(.23f+.85f*fl+.62f*excite);
-    if(i)line(prev,q,tone*(e*(.17f+.39f*quart(z0))));
-    prev=q;
-    glow(q,tone*(intensity*(.063f+.33f*fl)*U*U),true);
-    float m=g.num();
-    if(m>.89f)dust(q.x,q.y,e*sr(4*theta+10*r+s*.74f)*5,tone);
+   float z1=g.num();
+   if(j==1)zprev=z1;
+   for(int sub=1;sub<=K;sub++){
+    bool ring=sub==K;
+    float r=1.46f*((j-1)*K+sub)/(N*K);
+    float z0=ring?z1:mix(zprev,z1,sub/float(K));
+    float wave=ripple(r);
+    float excite=abs(wave)*30;
+    V prev;
+    for(int i=0;i<=P;i++){
+     float theta=TAU*i/P;
+     float x=r*cosf(theta),z=r*sinf(theta);
+     float curl=sr(s*.34f+4*x+2*cosf(3*theta+.42f*s)+r*16);
+     float y=wave+.023f*curl*r+.018f*sinf(4*x+5*z+.57f*s)*r;
+     V q=cam.project({x,y,z});
+     float fl=fastbell(x*7/(.62f+r));
+     float intensity=amp*1.36f*sq(1-r*.684f)*(.17f+excite+.78f*sq(curl))*(.12f+.88f*z0);
+     RGB tone=mix(mix(marine,pool,.68f*curl),mix(saffron,glint,r*.58f),sat(fl*(.53f+.51f*dawn)+.29f*dawn));
+     float e=intensity*(.23f+.85f*fl+.62f*excite);
+     if(ring){
+      if(i)line(prev,q,tone*(e*(.17f+.39f*quart(z0))));
+      prev=q;
+     }
+     glow(q,tone*(intensity*(.063f+.33f*fl)*U*U*fill),true);
+     if(ring&&i%K==0){
+      float m=g.num();
+      if(m>.89f)dust(q.x,q.y,e*sr(4*theta+10*r+s*.74f)*5,tone);
+     }
+    }
    }
+   zprev=z1;
   }
   // Low drifting luminous mist just beyond the plane.
   for(int j=0;j<low.h;j++)for(int i=0;i<low.w;i++){
@@ -542,8 +563,8 @@ struct Frame {
     float xx=spiral+.16f*shape+.104f*v+.08f*sinf(3*angle+level*.59f);
     return V{r0*cosf(xx)+ox,r0*sinf(xx)+oy,depth};
   };
-  int M=360,N=534;
-  V prev[534];
+  int M=360*K,N=533*K+1;
+  V prev[120];
   for(int j=0;j<N;j++){
    float frac=j/(N-1.f);
    float depth=.69f+frac*(5.3f+8.8f*frac);
@@ -552,7 +573,7 @@ struct Frame {
    float e=(.11f+.67f*sq(sr(u))+.42f*ga(4.1f*cosf(u)))*sm(depth,.69f,1.52f)*(1-sm(depth,9,14.6));
    float b=.41f*cosf(u);
    float lum=amp*e*(.46f+.30f*depth)/(1+.43f*depth*depth);
-   float energy=lum*U*U*(.92f+11.4f*fastbell((depth-2.26f)*.47f));
+   float energy=lum*U*U*(.92f+11.4f*fastbell((depth-2.26f)*.47f))*fill;
    for(int i=0;i<M;i++){
     float theta=TAU*i/M;
     float v=sinf(7*theta-.44f*level+rr);
@@ -562,8 +583,10 @@ struct Frame {
     RGB col=mix(mix(pink,deep,p),mix(saffron,sunny,.41f+.54f*p),fire);
     float stripe=.14f+1.38f*quart(sr(7*theta+level*.37f+rr*.81f));
     glow(q,col*(energy*stripe*.75f),true);
-    if(j && i%3==0)line(prev[i],q,col*(stripe*lum*.62f));
-    prev[i]=q;
+    if(i%(3*K)==0){
+     if(j)line(prev[i/(3*K)],q,col*(stripe*lum*.62f));
+     prev[i/(3*K)]=q;
+    }
    }
   }
   // Material rings and dust are fixed in space. The camera moves past them.
@@ -612,7 +635,7 @@ struct Frame {
   View view(.183f*cosf(s*.23f),tilt,s*.083f+.68f,sc,.205f,xp,yp);
   float sunStrength=gain*(3.1f+3.2f*a.word+1.4f*a.hi+6*spark);
   sun(xp,yp,sunStrength,2.43f+3.4f*bloom+2.21f*spark,warm);
-  int N=1872,M=214;
+  int N=1872*K,M=214,MM=M*K;
   float inc=.19f*s;
   float lamp=amp*(.22f+.19f*start+.66f*bloom)*(1+.18f*spark);
   V prev[216];
@@ -627,8 +650,8 @@ struct Frame {
     RGB cold=mix(marine,mint,.27f+.58f*base);
     RGB hot=tint.warm(mix(RGB{1,.054f,.012f},warm,.09f+.87f*sheen),.74f);
     cold=tint.cool(cold,.69f);
-    for(int j=0;j<=M;j++){
-     float k=j/(float)M;
+    for(int j=0;j<=MM;j++){
+     float k=j/(float)MM;
      float r=rad*(1-sq(1-k)*.88f-.12f*(1-k));
      float r2=r*r,r6=cube(r2),r12=sq(r6)/6;
      V x={r2*C2-r12*C12,r2*S2+r12*S12,(4.f/7)*r6*r*C7};
@@ -639,14 +662,17 @@ struct Frame {
      RGB c=mix(cold,hot,flame);
      c=mix(c,pearl,.27f*crest+.07f*sheen);
      float power=lamp*(.68f+.51f*sheen+.63f*base)*(.82f+.34f*q.z)*(.5f+.53f*r);
-     if(i){
-       float weight=(j==M?1.f:(j%11==0?.32f:.032f));
-       line(prev[j],q,c*(weight*power*(.72f+.75f*bands)));
+     if(j%K==0){
+      int l=j/K;
+      if(i){
+       float weight=(l==M?1.f:(l%11==0?.32f:.032f));
+       line(prev[l],q,c*(weight*power*(.72f+.75f*bands)));
+      }
+      prev[l]=q;
      }
-     prev[j]=q;
      float density=power*(.09f+.25f*crest+.075f*bands+.12f*sheen);
-     glow(q,c*(density*U*U),true);
-     if(j%12==0){
+     glow(q,c*(density*U*U*fill),true);
+     if(i%K==0&&j%(12*K)==0){
       V seed=V{g.gau(),g.gau(),g.gau()};
       V pt=view.project(x+seed*(.051f+.045f*base));
       float e=g.num();
@@ -723,6 +749,15 @@ int main(int argc,char** argv){
    return 6;
   }
   tintStrength=float(v);
+ }
+ if(const char* setting=getenv("ZOV_FINE")){
+  char *end=nullptr;
+  long v=strtol(setting,&end,10);
+  if(end==setting||*end||v<1||v>8){
+   fprintf(stderr,"ZOV_FINE must be a whole number from 1 to 8\n");
+   return 6;
+  }
+  fineness=int(v);
  }
  prepareMusic(tintStrength);
  int w=atoi(argv[1]),start=atoi(argv[2]),end=atoi(argv[3]),threads=argc>=5?atoi(argv[4]):6;
