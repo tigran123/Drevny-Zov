@@ -479,6 +479,7 @@ struct Frame {
   // Every K-th ring is one of the original 280 and carries a line and dust.
   int N=280,P=620*K;
   float zprev=0;
+  RNG scatter{40213};
   for(int j=1;j<=N;j++){
    float z1=g.num();
    if(j==1)zprev=z1;
@@ -506,7 +507,14 @@ struct Frame {
      glow(q,tone*(intensity*(.063f+.33f*fl)*U*U*fill),true);
      if(ring&&i%K==0){
       float m=g.num();
-      if(m>.89f)dust(q.x,q.y,e*sr(4*theta+10*r+s*.74f)*5,tone);
+      // A grain lies anywhere in its cell, not at the node: nodes line up as spokes.
+      if(m>.89f){
+       float ta=theta+scatter.sym()*.5f*TAU/620,ra=r+scatter.sym()*.5f*1.46f/N;
+       float xa=ra*cosf(ta),za=ra*sinf(ta);
+       float ca=sr(s*.34f+4*xa+2*cosf(3*ta+.42f*s)+ra*16);
+       V d=cam.project({xa,ripple(ra)+.023f*ca*ra+.018f*sinf(4*xa+5*za+.57f*s)*ra,za});
+       dust(d.x,d.y,e*sr(4*theta+10*r+s*.74f)*5,tone);
+      }
      }
     }
    }
