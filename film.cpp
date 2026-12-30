@@ -563,30 +563,45 @@ struct Frame {
     float xx=spiral+.16f*shape+.104f*v+.08f*sinf(3*angle+level*.59f);
     return V{r0*cosf(xx)+ox,r0*sinf(xx)+oy,depth};
   };
-  int M=360*K,N=533*K+1;
+  // The walls are one continuous sheet. Rings are spaced by their distance
+  // on the screen, which falls as the square of the depth, so no lattice
+  // stands still while the tunnel flows through it. The original 534 rings lay
+  // at depth=.69+f(5.3+8.8f), and `was` rescales the light to that density.
+  const float grain=3.f/H;
   V prev[120];
-  for(int j=0;j<N;j++){
-   float frac=j/(N-1.f);
-   float depth=.69f+frac*(5.3f+8.8f*frac);
+  int ring=0;
+  for(float from=.69f;from<14.79f;ring++){
+   float step=min(grain*sq(max(from,1.f))/(1.5f+.3f*from),.045f);
+   float depth=from+.5f*step;
+   from+=step;
+   float was=533*step/sqrtf(28.09f+35.2f*(depth-.69f));
    float level=speed+depth;
    float u=TAU*level*.83f;
    float e=(.11f+.67f*sq(sr(u))+.42f*ga(4.1f*cosf(u)))*sm(depth,.69f,1.52f)*(1-sm(depth,9,14.6));
    float b=.41f*cosf(u);
    float lum=amp*e*(.46f+.30f*depth)/(1+.43f*depth*depth);
-   float energy=lum*U*U*(.92f+11.4f*fastbell((depth-2.26f)*.47f))*fill;
-   for(int i=0;i<M;i++){
-    float theta=TAU*i/M;
+   int M=min(1440*K,int(TAU*1.5f/(depth*grain))+1);
+   float energy=lum*U*U*(.92f+11.4f*fastbell((depth-2.26f)*.47f))*was*360/M;
+   float offset=ring*.618034f;
+   offset-=floorf(offset);
+   auto wall=[&](float theta,V& q,RGB& col,float& stripe,bool cull){
     float v=sinf(7*theta-.44f*level+rr);
-    V q=project(level,theta,b+.42f*v,v);
+    q=project(level,theta,b+.42f*v,v);
+    if(cull&&(fabsf(q.x)>.9f||fabsf(q.y)>.51f))return false;
     float p=sr(3*theta+.79f*level+turn);
     float fire=sat(grav-.32f+.39f*sin(theta*2+u*.13f)+.37f*v+depth*.065f);
-    RGB col=mix(mix(pink,deep,p),mix(saffron,sunny,.41f+.54f*p),fire);
-    float stripe=.14f+1.38f*quart(sr(7*theta+level*.37f+rr*.81f));
-    glow(q,col*(energy*stripe*.75f),true);
-    if(i%(3*K)==0){
-     if(j)line(prev[i/(3*K)],q,col*(stripe*lum*.62f));
-     prev[i/(3*K)]=q;
-    }
+    col=mix(mix(pink,deep,p),mix(saffron,sunny,.41f+.54f*p),fire);
+    stripe=.14f+1.38f*quart(sr(7*theta+level*.37f+rr*.81f));
+    return true;
+   };
+   V q;RGB col;float stripe;
+   for(int i=0;i<M;i++)
+    if(wall(TAU*(i+offset)/M,q,col,stripe,true))glow(q,col*(energy*stripe*.75f),true);
+   // Every third of the original 360 meridians carries a line.
+   for(int i=0;i<120;i++){
+    wall(TAU*i/120,q,col,stripe,false);
+    if(ring)line(prev[i],q,col*(stripe*lum*.62f));
+    prev[i]=q;
    }
   }
   // Material rings and dust are fixed in space. The camera moves past them.
