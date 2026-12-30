@@ -63,7 +63,13 @@ struct Screen{
   for(int j=0;j<h;j++)for(int i=0;i<w;i++)pix[j*w+i]=(b[max(0,j-2)*w+i]+b[min(h-1,j+2)*w+i]+(b[max(0,j-1)*w+i]+b[min(h-1,j+1)*w+i])*4+b[j*w+i]*6)*.0625f;
  }
 };
-struct Control {float bass,mid,hi,loSlow,midSlow,hiSlow,kick,word,metal;} ctrl[8448];
+// music.dat holds nine control values for every 1/24 s of the 352 s master, and
+// row k is centred on (k+.5)/24 s. The picture has `fps` frames a second, and
+// frame f shows the time (f+.5)/fps. ctrl and palette hold one entry per frame.
+constexpr int ROWS=8448,SECONDS=352;
+static int fps=24;
+struct Control {float bass,mid,hi,loSlow,midSlow,hiSlow,kick,word,metal;} music[ROWS];
+static vector<Control> ctrl;
 #include "color.hpp"
 struct Vec{float x,y,z;};
 struct Cam{
@@ -73,7 +79,8 @@ struct Cam{
  Control a;
  Tint tint;
  float hush,mu,launch,out,fade,ignition,ray,finale,bead,travel,heart,calm;
- Cam(int w,int f,float df=0):t((f+.5f+df)/24),W(w),H(w*9/16),a(ctrl[f]),tint(palette[f]){
+ // df is a fraction of a frame, so sub-frame samples keep their shutter angle.
+ Cam(int w,int f,float df=0):t((f+.5f+df)/fps),W(w),H(w*9/16),a(ctrl[f]),tint(palette[f]){
   dt=t-322.23f;
   auto s=[&](float l,float r){return ease((dt-l)/(r-l));};
   ignition=s(-.05,.29f);

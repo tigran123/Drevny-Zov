@@ -1,4 +1,5 @@
-// Древний зов — colour cut, 24 frames/s. Time in seconds from Master 2.
+// Древний зов — colour cut. Time in seconds from Master 2.
+// 24 frames/s unless ZOV_FPS sets another rate.
 // The last scene is the "Seven turns" study.
 #include "light.hpp"
 #include <cstring>
@@ -66,7 +67,7 @@ struct Frame {
  Screen full,mid,low,fog,haze;
  float fade=1;
  int K=1;float fill=1;
- Frame(int w,int f):W(w),H(w*9/16),t((f+.5f)/24),U(H/720.f),a(ctrl[f]),tint(palette[f]),full(W,H),mid(W/2,H/2),low(W/4,H/4),fog(W/8,H/8),haze(W/16,H/16){
+ Frame(int w,int f):W(w),H(w*9/16),t((f+.5f)/fps),U(H/720.f),a(ctrl[f]),tint(palette[f]),full(W,H),mid(W/2,H/2),low(W/4,H/4),fog(W/8,H/8),haze(W/16,H/16){
   K=fineness?fineness:max(1,(int)ceilf(U-.001f));
   fill=1.f/(K*K);
  }
@@ -745,10 +746,11 @@ struct Frame {
  }
 };
 vector<unsigned char> film(int w,int f){
- if(f>=7512)return render(w,f);
+ // The finale fades in from 05:10 and stands alone from 05:13.
+ if(f>=313*fps)return render(w,f);
  Frame b(w,f);b.composite();
  auto rgb=b.output();
- if(f>=7440){
+ if(f>=310*fps){
   auto thread=render(w,f);
   float s=sm(b.t,310.23,313.f);
   for(size_t i=0;i<rgb.size();i++) rgb[i]=mix(float(rgb[i]),float(thread[i]),s)+.5f;
@@ -758,7 +760,7 @@ vector<unsigned char> film(int w,int f){
 int main(int argc,char** argv){
  if(argc<4)return 1;
  initNoise(); FILE *file=fopen("music.dat","r"); if(!file)return 2;
- for(auto& a:ctrl)if(fscanf(file,"%f%f%f%f%f%f%f%f%f",&a.bass,&a.mid,&a.hi,&a.loSlow,&a.midSlow,&a.hiSlow,&a.kick,&a.word,&a.metal)!=9)return 3;
+ for(auto& a:music)if(fscanf(file,"%f%f%f%f%f%f%f%f%f",&a.bass,&a.mid,&a.hi,&a.loSlow,&a.midSlow,&a.hiSlow,&a.kick,&a.word,&a.metal)!=9)return 3;
  fclose(file);
  float tintStrength=1.f;
  if(const char* setting=getenv("ZOV_TINT")){
@@ -783,9 +785,20 @@ int main(int argc,char** argv){
   }
   fineness=int(v);
  }
+ // Scene and lyric times are in seconds, so the rate moves nothing in the film.
+ if(const char* setting=getenv("ZOV_FPS")){
+  char *end=nullptr;
+  long v=strtol(setting,&end,10);
+  if(end==setting||*end||v<1||v>240){
+   fprintf(stderr,"ZOV_FPS must be a whole number from 1 to 240\n");
+   return 6;
+  }
+  fps=int(v);
+ }
  prepareMusic(tintStrength);
+ // First and end frame are counted at the chosen rate.
  int w=atoi(argv[1]),start=atoi(argv[2]),end=atoi(argv[3]),threads=argc>=5?atoi(argv[4]):6;
- if(w%32 || w<320 || start<0||end>8448||start>=end||threads<1)return 4;
+ if(w%32 || w<320 || start<0||end>SECONDS*fps||start>=end||threads<1)return 4;
  double t=omp_get_wtime();
  #pragma omp parallel for ordered schedule(dynamic,1) num_threads(threads)
  for(int f=start;f<end;f++){
@@ -793,7 +806,7 @@ int main(int argc,char** argv){
   #pragma omp ordered
   {
    if(fwrite(rgb.data(),1,rgb.size(),stdout)!=rgb.size())exit(5);
-   if((f-start)%24==0)fprintf(stderr,"%d (%.2fs) - %.2f fps\n",f,f/24.,(f-start+1)/(omp_get_wtime()-t));
+   if((f-start)%fps==0)fprintf(stderr,"%d (%.2fs) - %.2f fps\n",f,f/double(fps),(f-start+1)/(omp_get_wtime()-t));
   }
  }
  return 0;
