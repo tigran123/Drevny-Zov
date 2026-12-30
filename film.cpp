@@ -1,0 +1,741 @@
+// Древний зов — colour cut, 24 frames/s. Time in seconds from Master 2.
+// The last scene is the "Seven turns" study.
+#include "light.hpp"
+#include <cstring>
+constexpr float PI=TAU*.5f;
+inline float sm(float t,float a,float b){return ease((t-a)/(b-a));}
+inline float pulse(float t,float a,float b,float c,float d){return sm(t,a,b)*(1-sm(t,c,d));}
+inline float cube(float x){return x*x*x;}
+inline float quart(float x){return sq(sq(x));}
+inline float fastbell(float x){return 1.f/sq(1+.59f*x*x);}
+inline float ga(float x){return 1.f/(1.f+x*x);}
+inline float sr(float x){return .5f+.5f*sinf(x);}
+inline RGB mul(RGB a,RGB b){return {a.r*b.r,a.g*b.g,a.b*b.b};}
+const RGB marine{.014f,.071f,.55f},sky{.027f,.39f,.94f},mint{.018f,.72f,.72f},lilac{.32f,.095f,.7f},rose{1,.13f,.12f},ambra{1,.45f,.078f},silk{1,.8f,.42f},pearl{.65f,.84f,1},veil{.1f,.12f,.32f};
+struct V {
+ float x=0,y=0,z=0;
+ V operator*(float x0)const{return{x*x0,y*x0,z*x0};}
+ V operator+(V v)const{return {x+v.x,y+v.y,z+v.z};}
+ V operator-(V v)const{return {x-v.x,y-v.y,z-v.z};}
+ float norm()const{return sqrtf(x*x+y*y+z*z);}
+ V unit()const{return (*this)*(1/(norm()+1e-15f));}
+ V cross(V v)const{return{y*v.z-z*v.y,z*v.x-x*v.z,x*v.y-y*v.x};}
+};
+struct Twist {
+ float c,s;
+ Twist(float a):c(cosf(a)),s(sinf(a)){}
+ V rx(V v)const{return {v.x,c*v.y-s*v.z,s*v.y+c*v.z};}
+ V ry(V v)const{return {v.x*c+v.z*s,v.y,v.z*c-v.x*s};}
+ V rz(V v)const{return {c*v.x-s*v.y,c*v.y+s*v.x,v.z};}
+};
+struct View {
+ Twist yaw,pitch,roll;
+ float scale,depth,x0,y0;
+ View(float y,float p,float r,float size,float perspective=.23f,float x=0,float z=0):
+ yaw(y),pitch(p),roll(r),scale(size),depth(perspective),x0(x),y0(z){}
+ V project(V v)const {
+  V q=roll.rz(pitch.rx(yaw.ry(v)));
+  float k=scale/max(.22f,1-depth*q.z);
+  return {q.x*k+x0,q.y*k+y0,q.z};
+ }
+};
+// Cubic interpolation of a fixed lattice. The lattice moves with the flow.
+float texture[512][512];
+void initNoise(){RNG g{713};for(auto &row:texture)for(auto &x:row)x=g.sym();}
+inline float tex(float u,float v){
+ u+=2048.f;v+=2048.f;
+ int x=int(u),y=int(v);
+ float k=u-x,l=v-y;
+ k=k*k*(3-2*k); l=l*l*(3-2*l);
+ auto &a=texture[y&511],&b=texture[(y+1)&511];
+ return mix(mix(a[x&511],a[(x+1)&511],k),mix(b[x&511],b[(x+1)&511],k),l);
+}
+inline float mist(float x,float y){
+ float a=tex(x,y),b=tex(1.74f*x-1.17f*y+8,1.17f*x+1.74f*y);
+ float c=tex(1.84f*x-4.12f*y,4.12f*x+1.84f*y);
+ return .58f*a+.29f*b+.13f*c;
+}
+// Additive emission in an optically thin medium. A MIP stack stores density
+// kernels at increasing scales projected onto the image plane.
+struct Frame {
+ int W,H;float t,U;Control a; Tint tint;
+ Screen full,mid,low,fog,haze;
+ float fade=1;
+ Frame(int w,int f):W(w),H(w*9/16),t((f+.5f)/24),U(H/720.f),a(ctrl[f]),tint(palette[f]),full(W,H),mid(W/2,H/2),low(W/4,H/4),fog(W/8,H/8),haze(W/16,H/16){}
+ void sun(float x,float y,float power,float rad,RGB col){
+  if(power<=.0001f)return;
+  float X=x*H+W*.5f,Y=(.5f-y)*H,r=rad*U;
+  star(full,{X,Y,0},power,U,col,rad);
+  float width=H*.22f;
+  for(int j=max(0,int(Y)-int(8*r));j<min(H,int(Y+8*r+1));j++){
+   float shaft=(.21f*ga((j-Y)*2/r)+.012f*ga((j-Y)*.42f/r))*power;
+   for(int i=max(0,int(X-3*width));i<min(W,int(X+3*width));i++){
+    full.at(i,j)+=col*(shaft*fastbell((i-X)/(.38f*width)));
+   }
+  }
+ }
+ void dust(float x,float y,float e,RGB c,float s=.5f){
+  float X=x*H+W*.5f,Y=(.5f-y)*H;
+  if(s*U<.65f)full.point(X,Y,c*(e*U*U));
+  else full.spot(X,Y,s*U,c*(e*U*U));
+ }
+ void line(V a,V b,RGB c,float radius=1){
+  float x=W*.5f+a.x*H,y=H*(.5f-a.y),dx=(b.x-a.x)*H,dy=(a.y-b.y)*H;
+  float l=sqrtf(dx*dx+dy*dy);
+  if(l<.001f||l>H*.2f)return;
+  int n=int(1.32f*l)+1;
+  c=c*(radius*U*l/n);
+  for(int i=0;i<n;i++){float h=(i+.5f)/n;full.point(x+h*dx,y+h*dy,c);}
+ }
+ void space(float v=1){
+  RNG g{813526};
+  // Sparse 3D star field, slow rotation, moving camera.
+  Twist axis(.063f*sinf(t*.045f)+.009f*t);
+  for(int i=0;i<5750;i++){
+   float angle=TAU*g.num(),z=g.num(),r=sqrtf(g.num())*1.41f;
+   float mag=g.num(),gl=g.num(),phase=g.num()*TAU;
+   V p=axis.rz({r*cosf(angle),r*sinf(angle),z});
+   float k=.74f+.38f*z;
+   float x=p.x*k+.19f*sinf(t*.047f)*z,y=p.y*k+.074f*cosf(t*.035f)*z;
+   RGB tone=mix(ice,silk,gl);
+   float bright=(.015f+.12f*quart(mag)+1.27f*powf(mag,55))*(.64f+.31f*sinf(phase+t*(.25f+z))+.32f*a.metal)*v;
+   dust(x,y,bright,tone,.25f+.44f*mag*z);
+   if(mag>.986f)star(full,{W*.5f+x*H,H*(.5f-y),0},bright*.154f,U,tone,.68f+.46f*z);
+  }
+ }
+ // A slowly drifting volume: integrate a height-localized Gaussian mixture
+ // along depth. On collapse its centre surface becomes optically prominent.
+ void sea(float time,float gain){
+  float q=time;
+  const RGB blue=tint.cool(marine,.56f),aquaLight=tint.cool(mint,.55f),goldLight=tint.warm(silk,.65f);
+  float focus=sm(q,28.6,42.3),ember=sm(q,29,34.9);
+  float swell=pulse(q,1,12,14,22),night=pulse(q,15,21,24,33);
+  float crest=sm(q,40,57),angle=.015f+.21f*sinf(q*.089f);
+  float peak=1+.32f*a.midSlow+.18f*a.kick;
+  int w=mid.w,h=mid.h,N=280;
+  float tr=q*.113f,p=cosf(tr),dr=.14f*q;
+  float gx=.35f*cosf(q*.115f+.8f),gy=.034f*sinf(q*.36f)+.036f;
+  float gold=.065f+.065f*swell+.85f*ember;
+  float fogLevel=.57f+.52f*night-.37f*focus;
+  float front=1;
+  float h0=.064f*sinf(q*.235f)-.008f;
+  for(int i=0;i<w;i++){
+   float u=(i+.5f-w*.5f)/h;
+   float edge=1-.58f*u*u;
+   float skyward=.08f*sinf(u*4+q*.15f)+angle*u+h0;
+   for(int j=0;j<N;j++){
+    float v=(j+.5f)/N,z=v*2-1;
+    float x=u*(1+.43f*z)+.07f*sinf(tr);
+    float flow=x*1.7f+z*1.38f-dr*.47f;
+    float w0=mist(2*x+1.8f*z+tr*.47f,2.8f*z-tr*.42f);
+    float w1=mist(5.f*x-1.47f*z+.62f*w0-dr,3.5f*z+tr*.37f);
+    float w2=tex(14*x+6*w0+z*3+dr,11*z+1.5f*w1-tr);
+    float fil=tex(28*x+19*z+2*w1-2*dr,16*z+5*w0+.52f*dr);
+    float wav=sinf(4*x+z*3.3f+tr+.68f*sinf(2*x-3*z+tr))*(.135f+.057f*swell);
+    float wav2=.083f*sinf(5.1f*x-5.7f*z-1.39f*tr+1.6f*sinf(3*x+2.9f*z+tr*.5f));
+    float warp=.155f*w0+.085f*w1+.021f*w2+.010f*fil;
+    float y=skyward+.21f*z+(.80f+.43f*focus)*(wav+wav2)
+      +(.97f-.94f*focus)*warp+.024f*focus*sinf(26*x+z*9+tr*3+4*w0);
+    float hm=1-z*z;
+    float grain=.52f+.38f*w0+.23f*w1+.16f*w2+.092f*fil;
+    float structure=.07f+2.9f*sq(grain)+.88f*quart(w1);
+    float lamp=fastbell((u-gx)*3.7f)*fastbell((z+.22f)*2.1f);
+    float body=sr(2.46f*flow+2.6f*p+.81f*w0);
+    RGB cold=mix(blue,aquaLight,sq(body)*(.77f+.22f*w1));
+    cold=mix(cold,lilac,.58f*sq(sr(6*x+2*z+tr+.75f*w1))*(1-body));
+    float fire=sat(gold*(lamp*1.7f+.42f*sq(sr(4.6f*x-2*z+tr))+.15f*sq(w1)));
+    RGB rgb=mix(cold,mix(rose,goldLight,sat(grain+.1f)),fire);
+    float f=gain*edge*hm*structure*peak*(.44f+.40f*lamp+.2f*sq(sinf(z*9+tr)));
+    rgb=rgb*(.61f*f*(1+lamp*ember));
+    float yy=h*(.5f-y);
+    auto pen=[&](Screen& m,int d,float coeff){
+     float ix=(i+.5f)/d-.5f,iy=yy/d-.5f;
+     m.point(ix,iy,rgb*(coeff*h/(d*d*N)));
+    };
+    pen(low,2,.028f+.034f*focus);
+    pen(fog,4,.123f*fogLevel);
+    pen(haze,8,.24f*fogLevel);
+    if(focus>.002f)pen(mid,1,.061f*focus);
+   }
+  }
+  // Two curtains of light, co-moving with the density field.
+  RNG gen{1823};
+  for(int layer=0;layer<3;layer++) {
+   float z0=.42f*sinf(q*.105f+2.1f*layer);
+   for(int k=0;k<112;k++){
+    float rz=gen.gau()*.12f,gl=gen.num(),seed=gen.num(),fl=gen.num()*TAU;
+    float z=z0+rz*(1.16f-.84f*focus);
+    V prev;
+    for(int i=0;i<=320;i++){
+     float u=(i-160)*.00565f;
+     float x=u*(1+.43f*z)+.07f*sinf(tr);
+     float skyward=.08f*sinf(u*4+q*.15f)+angle*u+h0;
+     float wav=sinf(4*x+z*3.3f+tr+.68f*sinf(2*x-3*z+tr))*(.135f+.057f*swell);
+     float wav2=.083f*sinf(5.1f*x-5.7f*z-1.39f*tr+1.6f*sinf(3*x+2.9f*z+tr*.5f));
+     float y=skyward+.21f*z+(.80f+.43f*focus)*(wav+wav2)+.025f*sinf(12*x+z*6+tr*2);
+     float ed=sq(sr(x*4+layer*2+2*tr));
+     float lit=sm(q,1,14)*(.055f+.10f*swell+.035f*night+.84f*focus);
+     float powr=gain*(.17f+.83f*ed)*(.018f+.55f*quart(gl)*quart(gl))*(lit+.1f*a.word)*(.43f+.57f*sr(x*6+fl+2*tr));
+     float fire=fastbell((u-gx)*4)*gold;
+     RGB col=mix(mix(layer==0?lilac:marine,layer==1?ice:mint,seed),mix(saffron,silk,seed),sat(fire*1.7f+.13f*ember));
+     V now={u,y,0};
+     if(i)line(prev,now,col*powr);
+     prev=now;
+     float grit=gen.num();
+     float jitter=gen.sym();
+     if(grit>.65f)dust(u+.012f*sinf(fl+q*.12f+i),y+jitter*.065f*(.7f+.4f*cosf(fl+.14f*q)),gain*sq(grit)*(.022f+.95f*quart(sq(sq(grit))))*sr(.53f*q+i+fl)*(.38f+.90f*a.metal)*(.34f+.54f*ed),col);
+    }
+   }
+  }
+  sun(gx,gy, gain*(.52f+.95f*swell+.65f*a.word+2.7f*ember)*(.57f+.43f*a.mid),1.67f+1.82f*ember,mix(pearl,warm,.23f+.77f*ember));
+ }
+ // Photons distributed across ribbons. Local coordinates are in frame heights.
+ void glow(V q,RGB c,bool wide=false){
+  float x=.5f*W+H*q.x,y=H*(.5f-q.y);
+  mid.point(x*.5f-.25f,y*.5f-.25f,c*.17f);
+  low.point(x*.25f-.375f,y*.25f-.375f,c*.013f);
+  if(wide)haze.point(x*.0625f-.46875f,y*.0625f-.46875f,c*.0014f);
+ }
+ // The choruses share a family T(2,n). Two turns in azimuth with
+ // n turns of the meridian. The link has two components for n=2.
+ void ribbon(float gain,int n){
+  int J=n==2?2:1;
+  float dt=t-(n==3?59.f:(n==2?156.f:281.4f));
+  float open=sm(dt,-4.7,4.2),phase=dt*.136f;
+  float intro=1-open,late=sm(dt,29.f,37.4f);
+  float expansion=n==3?sm(dt,37.6,46.6):0;
+  float sink=n==7?sm(dt,24,31.5):0;
+  float magic=(n==3?.95f:n==2?.77f:.83f);
+  float sweep=sin(.177f*dt-.9f);
+  float roll=.051f*dt+.27f*sinf(phase+.92f);
+  float pitch=(n==2?.89f:n==3?.70f:.47f)+.53f*sweep+.19f*sinf(.26f*dt);
+  pitch+=n==7?.31f*(1-sm(dt,6,21))-.32f*sm(dt,14,24):0;
+  float radi=.26f+.04f*sinf(phase-.92f)+.23f*intro+.056f*late+.157f*expansion;
+  if(n==7)radi=.276f+.046f*cosf(.29f*dt)+.12f*intro+.14f*sm(dt,9,15)-.171f*sm(dt,15,23)-.020f*pulse(dt,15,20,22,28);
+  radi*=.961f;
+  float arm=.52f+.082f*cosf(.19f*dt+.28f);
+  if(n==7)arm=.39f+.14f*sm(dt,13,24);
+  float phi=phase*.74f+.23f;
+  View cam(.378f*sinf(.173f*dt-.92f),pitch,roll,radi,.245f,.042f*sinf(.21f*dt),.013f*cosf(.38f*dt));
+  int N=(n==7?2880:2280)/J, M=124;
+  float wind=dt*.18f;
+  // Keep the entrance and exit. No bass displacement, even at the edges.
+  float expand=(n==3?.60f:.618f)+.47f*open;
+  float width=(n==7?.223f:.291f)*expand*(1-.77f*sink);
+  float rot=(n==7?.48f:.76f)*wind;
+  float bead=-.24f+(n==3?.167f:n==7?.114f:.218f)*dt;
+  float beat=.81f+.20f*a.mid+.105f*a.kick+.043f*a.metal;
+  float amp=gain*beat*magic*(1.f+.35f*sm(dt,2,16)+.35f*late);
+  for(int layer=0;layer<J;layer++){
+   V prev[158];RNG rng{477};
+   auto centre=[&](float u){
+    float a0=u*(2/J),b0=n*u/J+phi+layer*PI;
+    float R=1+arm*cosf(b0);
+    return V{R*cosf(a0),R*sinf(a0),arm*sinf(b0)};
+   };
+   float theta=bead+layer*1.45f;
+   V light=cam.project(centre(theta));
+   for(int i=0;i<=N;i++){
+    float u=TAU*i/N,ang=u*(2/J),b=n*u/J+phi+layer*PI;
+    float ca=cosf(ang),sa=sinf(ang),cb=cosf(b),sb=sinf(b);
+    float m=(1+arm*cb)*2;
+    V c=centre(u);
+    V T=V{-m*sa-n*arm*sb*ca,m*ca-n*arm*sb*sa,n*arm*cb}.unit();
+    V B{ca*cb,sa*cb,sb},D=T.cross(B);
+    float r=(.76f+.21f*sinf(ang*2+wind)+.10f*cosf(4*b-wind));
+    float f=1.26f*sinf(b+rot)+.4f*sinf(ang*3-rot)-wind*.28f;
+    V A=(B*cosf(f)+D*sinf(f))*(r*width);
+    V F=(D*cosf(f)-B*sinf(f))*(r*width);
+    float caust=fastbell(6.4f*sinf(.5f*(u-theta)));
+    float energy=.51f+.67f*sr(ang*2-rot)+1.45f*caust;
+    float drift=sr(ang+wind+.62f*sinf(3*ang-phi));
+    RGB c0=mix(RGB{.15f,.017f,.49f},RGB{.009f,.51f,.71f},drift);
+    RGB c1=mix(RGB{.63f,.035f,.038f},silk,.18f+.65f*sr(b+rot));
+    // The bead and the crests pick up slightly stronger colour.
+    const float saturation=.75f+.34f*caust+.16f*drift;
+    c0=tint.cool(c0,saturation);
+    c1=tint.warm(c1,saturation);
+    float z=cam.project(c).z;
+    float base=amp*energy*(.79f+.39f*z);
+    float x0=.59f*sr(b-.72f*wind)+.52f*caust +.158f*sinf(ang-wind);
+    float v0=.21f*sinf(2*b+phase);
+    float lumi=base*(.29f+1.45f*radi)*H*H/(N*M*J);
+    for(int j=0;j<=M+22;j++){
+     bool edge=j>M;
+     float v=edge? (j-M-1)/10.5f-1 : 2.f*j/M-1;
+     if(edge && j==M+22)v=.96f;
+     float k=1-v*v,qv=2.8f*v+v0;
+     V model=c+A*v+F*(v*v*.43f+.14f*sinf(qv*2+b*2-.76f*wind));
+     V p=cam.project(model);
+     float fire=sm(x0+.34f*v,-.04f,.98f);
+     if(n==2)fire=layer?.74f+.25f*fire:.05f+.21f*fire;
+     if(n==7)fire=.61f*fire+.33f+.16f*sm(dt,17,26);
+     RGB col=mix(c0,c1,sat(fire));
+     float line1=ga((v-.76f-v0)*38);
+     float line2=ga((v+.71f+v0)*62);
+     col=mix(col,mix(pearl,honey,fire),.23f*line1+.49f*line2+.23f*caust);
+     if(!edge){
+      float stripe=sr(23*v+2*v0+1.6f*sinf(5*v+b));
+      float density=(.119f*k+.058f+.063f*stripe+.73f*line1+.36f*line2);
+      glow(p,col*(lumi*density),true);
+     }
+     if(edge||j==M||j==0){
+      float power=(edge?.068f:.75f)*(.47f+.65f*sr(v*19+ang*4+rot))+line1*.10f;
+      if(j==M+22)power=.27f;
+      if(i)line(prev[j],p,col*(base*power*(.93f+.62f*a.hi)));
+      prev[j]=p;
+     }
+    }
+    for(int d=0;d<6;d++){
+      float rv=rng.gau(),rv1=rng.gau(),e=rng.num();
+      V p=cam.project(c+A*rv+F*(rv1*(.51f+.22f*cosf(wind+4*rv))+rv*rv*.27f));
+      float factor=(.046f+.61f*quart(e)+3*quart(quart(e)))*(.34f+.64f*a.metal)*sr(dt*.8f+7*rv);
+      dust(p.x,p.y,base*factor,mix(c0,silk,sat(x0+.28f)),.52f+.39f*e);
+    }
+   }
+   sun(light.x,light.y,gain*(4.62f+1.4f*a.word+1.04f*a.kick),2.76f,n==2&&layer==0?tint.cool(ice):tint.warm(warm));
+  }
+ }
+ // A spherical window in a periodic gyroid field, integrated from the
+ // back to the front of the volume. Fixed midpoints keep the silhouettes stable.
+ void sphere(V o,float radius,float phi,float heat,float gain,float omega){
+  if(radius<.005f||gain<.001f)return;
+  float shift=phi*.72f;
+  RGB ca=mix(RGB{.034f,.005f,.46f},RGB{.62f,.023f,.05f},heat);
+  RGB cb=mix(RGB{.006f,.73f,.80f},RGB{1,.49f,.05f},heat);
+  RGB cc=mix(ice,silk,heat);
+  ca=mix(tint.cool(ca,.60f),tint.warm(ca,.60f),heat);
+  cb=mix(tint.cool(cb,.65f),tint.warm(cb,.65f),heat);
+  Twist pp(.61f*sinf(.81f*phi)+.27f),yy(phi*.59f),rr(.7f*phi);
+  auto rot=[&](V p){return rr.rz(yy.ry(pp.rx(p)));};
+  int N=52;
+  float f=5.02f+.95f*cosf(phi*1.3f);
+  V dr=rot({0,0,2.f*f/N});
+  Twist tx(dr.x),ty(dr.y),tz(dr.z);
+  float ox=.5f*mid.w+o.x*mid.h,oy=mid.h*(.5f-o.y),sz=radius*mid.h;
+  float pitch=max(1.f,min(1.75f,sz*.014f));
+  int R=ceilf(sz/pitch);
+  float offset=1.25f*sinf(shift)+.7f*cosf(phi*.62f);
+  float shear=.76f*sinf(phi*.41f);
+  float ht=1+.25f*a.word+.24f*a.loSlow;
+  for(int j=-R;j<=R;j++){
+   float y=j*pitch/sz;
+   for(int i=-R;i<=R;i++){
+    float x=i*pitch/sz,r2=x*x+y*y;
+    if(r2>=1)continue;
+    V p=rot({x,-y,-1+1.f/N})*f;
+    Twist px(p.x+shift),py(p.y+offset),pz(p.z-.68f*shift);
+    float d0=0,d1=0,d2=0;
+    for(int k=0;k<N;k++){
+     float z=-1+(2*k+1.f)/N;
+     float r=r2+z*z;
+     if(r<1){
+      float g=px.s*py.c+py.s*pz.c+pz.s*px.c;
+      float g2=px.c*py.s+py.c*pz.s+pz.c*px.s;
+      float v=g+shear*(r-.55f)+.23f*omega-.09f;
+      float shell=fastbell((r-.55f-.109f*g2)*6.2f);
+      float soft=ga(v*3.64f),edge=ga(v*13.9f);
+      float envelope=sat(6*(1-r));
+      float a=(.006f+.068f*soft+.41f*edge)*(.22f+.99f*shell)*envelope*(.87f+.37f*z);
+      float c=sat(.48f+.33f*g2+.27f*x-.13f*py.c);
+      float att=1-.59f*a;
+      d0=d0*att+a*(1-c);d1=d1*att+a*c;
+      d2=d2*att+.37f*edge*shell*envelope;
+     }
+     auto step=[](Twist& p,const Twist& v){float t=p.c*v.c-p.s*v.s;p.s=p.s*v.c+p.c*v.s;p.c=t;};
+     step(px,tx);step(py,ty);step(pz,tz);
+    }
+    RGB color=ca*d0+cb*d1+cc*(d2*.48f);
+    color=color*(.32f*gain*ht*pitch*pitch);
+    mid.point(ox+i*pitch-.5f,oy+j*pitch-.5f,color*.77f);
+    low.point((ox+i*pitch)*.5f-.5f,(oy+j*pitch)*.5f-.5f,color*.052f);
+    haze.point((ox+i*pitch)*.125f-.5f,(oy+j*pitch)*.125f-.5f,color*.005f);
+   }
+  }
+  // Broken rings of luminous dust orbit on a family of tilted planes.
+  RNG g{3798};
+  float gleam=gain*(.82f+.76f*a.hi+.3f*a.word);
+  for(int k=0;k<58;k++){
+    float a0=g.num(),b0=g.num(),nu=g.gau();
+    View cam(.17f*cosf(phi),1.33f+.22f*sinf(phi)+nu*.06f,.7f*cosf(.61f*phi)+nu*.10f,radius,.092f,o.x,o.y);
+    float r0=.97f+.41f*a0;
+    float strength=.017f+.61f*quart(sq(b0));
+    V prev;
+    for(int j=0;j<=520;j++){
+     float u=TAU*j/520;
+     float r=r0+.034f*sinf(3*u+phi+nu);
+     V model={r*cosf(u),r*sinf(u),.16f*sinf(2*u+phi*1.6f+4*a0)};
+     V q=cam.project(model);
+     float energy=gleam*sq(sr(3*u+phi*2+nu*4))*(.71f+.38f*q.z);
+     RGB tone=mix(cb,pearl,.47f*b0);
+     if(j)line(prev,q,tone*(strength*energy));
+     prev=q;
+     float mg=g.num(),w=g.gau(),w0=g.gau();
+     if(mg>.53f){
+       V d=cam.project(model*(1+.13f*w)+V{0,0,.21f*w0});
+       dust(d.x,d.y,energy*(.062f+.90f*quart(sq(mg)))*sr(w*32+phi*4),tone);
+     }
+    }
+  }
+  // A rotating family of luminous trails, with emission tied to exactly
+  // the field sampled above. Project model points with the inverse rotation.
+  auto inv=[&](V point){
+   point={rr.c*point.x+rr.s*point.y,rr.c*point.y-rr.s*point.x,point.z};
+   point={yy.c*point.x-yy.s*point.z,point.y,yy.c*point.z+yy.s*point.x};
+   point={point.x,pp.c*point.y+pp.s*point.z,pp.c*point.z-pp.s*point.y};
+   return V{o.x+radius*point.x,o.y-radius*point.y,point.z};
+  };
+  for(int j=0;j<298;j++){
+    float v0=g.sym(),a0=g.num(),phi0=g.num()*TAU,mag=g.num();
+    float w0=.077f*g.gau(),power=(.056f+.91f*quart(sq(mag)));
+    V prev;
+    for(int i=0;i<=330;i++){
+      float u=TAU*i/330;
+      float v=v0*1.26f+.28f*cosf(2*u+.48f*phi)+.1f*sinf(4*u+3*v0+.57f*phi);
+      float r=.755f+.087f*cosf(4*v+2*u-phi)+w0+.071f*sinf(3*u+1.27f*phi+v);
+      float cv=r*cosf(v);
+      V pt{cv*cosf(u),cv*sinf(u),r*sinf(v)};
+      Twist x(f*pt.x+shift),y(f*pt.y+offset),z(f*pt.z-.68f*shift);
+      float G=x.s*y.c+y.s*z.c+z.s*x.c+shear*(r*r-.55f)+.23f*omega-.09f;
+      V q=inv(pt);
+      float h=ga(G*6.f);
+      float e=gain*(.86f+.77f*a.hi+.58f*a.metal)*(.17f+.83f*sq(sr(phi0+phi*2+3*u)))*(.66f+.50f*q.z);
+      RGB col=mix(cb,cc,a0*.92f);
+      if(i)line(prev,q,col*(e*power*(.093f+2.15f*h)));
+      prev=q;
+      float gl=g.num();
+      if(gl>.91f)dust(q.x,q.y,e*h*(.38f+5*quart(quart(sq(gl)))),mix(cc,pearl,.45f));
+    }
+  }
+  sun(o.x,o.y,gain*(1+3*a.mid+4*a.word),1.84f+1.76f*radius,cc);
+ }
+ void twin(float gain){
+  float reveal=sm(t,97,105),birth=sm(t,115,125),warmth=sm(t,126.8,134);
+  float meet=sm(t,138.8,154.05),v=t-98;
+  float d=(.39f+.046f*cosf(.21f*v))*sm(t,108,121)*(1-meet);
+  float y=.15f*sinf(.183f*v+.92f);
+  V L{-d,y*d*2.56f,0},R{d,-y*d*2.56f,0};
+  float radius=(.48f-.127f*reveal-.118f*sm(t,108,120)+.026f*sinf(v*.39f)+.05f*meet)*1.004f;
+  float glow=.72f+.153f*a.mid+.13f*a.kick;
+  float speak=sm(t,135,140);
+  float answer=sm(t,149,154);
+  float p=v*.20f;
+  sphere(L,radius,p,.014f+.055f*warmth+.88f*answer,gain*glow*(1-.51f*answer),.5f);
+  sphere(R,radius*birth,p+(1-answer)*3.41f,.79f+warmth*.16f,birth*gain*glow*(1-.51f*answer),.5f);
+  if(birth>0 && meet<1){
+   RNG seed{71348};
+   // An echo travels to the other sphere, returning changed.
+   float z=sm(t,128,135)-sm(t,141,146)+sm(t,149,153.7);
+   for(int j=0;j<105;j++){
+    float bh=seed.gau(),phi=seed.num()*TAU;
+    RGB tint=mix(ice,honey,.52f+.46f*sinf(phi+p));
+    V prev;
+    for(int i=0;i<=320;i++){
+     float u=i/320.f;
+     float up=4*u*(1-u);
+     float rad=(.31f+.12f*bh)*d*up;
+     V q=L*(1-u)+R*u;
+     q.y+=rad*sinf(up*bh+u*6+phi+p*2);
+     float intensity=fastbell((z-u)*11);
+     if(i)line(prev,q,tint*((.022f+.29f*intensity)*gain*birth*(1-meet)*(.63f+.58f*speak)));
+     prev=q;
+    }
+   }
+   V ball=L*(1-z)+R*z;
+   sun(ball.x,ball.y,gain*birth*(1-meet)*(1+4*a.word),2.14f,warm);
+  }
+ }
+ // The bridge. Light falls onto a plane and returns. Ripples expand
+ // radially in the plane, the viewing angle lifts as the music rises.
+ void vigil(float gain){
+  float s=t-197, dawn=sm(s,12,20),hush=pulse(s,-.5,2.6,11,14);
+  float rise=sm(s,16.8,23.5),widen=sm(s,10,19);
+  float hit=fastbell((s-5.8f)/.51f)+1.39f*fastbell((s-14)/.67f);
+  float alpha=.15f+.045f*sinf(s*.35f)+rise*.585f;
+  float Y=-.104f+.11f*rise;
+  float height=.142f*(1-sm(s,-1,5.8))+.068f*sm(s,5.8,10.5)-.068f*sm(s,10.5,14)+.16f*dawn-.056f*rise;
+  float amp=gain*(.51f+.7f*(1-hush)+.82f*dawn)*(.78f+.37f*a.mid+.21f*a.kick);
+  View cam(0,alpha,.035f*sinf(s*.18f),1,.39f,0,Y);
+  RNG g{68991};
+  const RGB glint=tint.warm(honey,.55f),pool=tint.cool(mint,.5f);
+  auto ripple=[&](float r){
+   float h=0;
+   for(float k:{-1.f,5.8f,14.f}){
+    float u=(s-k-r*6.1f);
+    h+=(k>10?.031f:.018f)*cosf(7*u)*fastbell(u*1.12f)*sm(s-k,0,.55);
+   }
+   return h;
+  };
+  int N=280;
+  for(int j=1;j<=N;j++){
+   float r=1.46f*j/N;
+   float wave=ripple(r);
+   float excite=abs(wave)*30;
+   float z0=g.num();
+   V prev;
+   for(int i=0;i<=620;i++){
+    float theta=TAU*i/620;
+    float x=r*cosf(theta),z=r*sinf(theta);
+    float curl=sr(s*.34f+4*x+2*cosf(3*theta+.42f*s)+r*16);
+    float y=wave+.023f*curl*r+.018f*sinf(4*x+5*z+.57f*s)*r;
+    V q=cam.project({x,y,z});
+    float fl=fastbell(x*7/(.62f+r));
+    float intensity=amp*1.36f*sq(1-r*.684f)*(.17f+excite+.78f*sq(curl))*(.12f+.88f*z0);
+    RGB tone=mix(mix(marine,pool,.68f*curl),mix(saffron,glint,r*.58f),sat(fl*(.53f+.51f*dawn)+.29f*dawn));
+    float e=intensity*(.23f+.85f*fl+.62f*excite);
+    if(i)line(prev,q,tone*(e*(.17f+.39f*quart(z0))));
+    prev=q;
+    glow(q,tone*(intensity*(.063f+.33f*fl)*U*U),true);
+    float m=g.num();
+    if(m>.89f)dust(q.x,q.y,e*sr(4*theta+10*r+s*.74f)*5,tone);
+   }
+  }
+  // Low drifting luminous mist just beyond the plane.
+  for(int j=0;j<low.h;j++)for(int i=0;i<low.w;i++){
+   float u=(i-.5f*low.w)/low.h,v=.5f-(j+.5f)/low.h-Y;
+   float n=mist(4*u-.12f*s,9*v+.09f*s);
+   float fog=fastbell((v-.061f-.046f*n+.024f*sinf(6*u+s*.27f))*12.3f);
+   float light=ga(5.3f*u);
+   RGB col=mix(marine,ambra,(.11f+.83f*dawn)*light);
+   low.at(i,j)+=col*(amp*(.09f+.21f*light)*fog*(.61f+.48f*n)*(.97f-u*u));
+  }
+  // Trails drawn down to the mirror plane.
+  for(int j=0;j<57;j++){
+   float b=g.num(),p=g.num()*TAU,k=g.num();
+   V prev;
+   for(int i=0;i<=310;i++){
+    float u=i/310.f,ang=TAU*u+.32f*s+p;
+    float r=(.019f+.15f*dawn)*u*b*(1+.25f*cosf(3*ang));
+    V q{r*cosf(ang),Y+height+u*(.62f+.1f*b),r*sinf(ang)};
+    RGB col=mix(ice,honey,k);
+    float shine=amp*.19f*quart(k)*sq(1-u)*(.36f+.64f*sr(11*u+p-s*1.3f));
+    if(i)line(prev,q,col*shine);
+    if(g.num()<.095f)dust(q.x,q.y,shine*9,col);
+    prev=q;
+   }
+  }
+  sun(0,Y+height,gain*(1.5f+1.8f*a.mid+2.3f*a.word+4*hit+9*dawn),1.5f+1.24f*(1-hush)+2.51f*dawn,warm);
+ }
+ // A tunnel of folded sheets. Radius projects as 1/z. A helical wave
+ // propagates on the walls while the observer advances through the tube.
+ void ascent(float gain){
+  float dt=t-219.36f;
+  float rise=sm(dt,-4,4),high=sm(dt,11.2,22),land=sm(dt,24.5,33);
+  float turn=.056f*dt+.37f*sinf(.29f*dt),speed=.622f*dt+.76f*sinf(.24f*dt);
+  float yaw=.19f*sinf(dt*.28f)*rise,pitch=.11f*sinf(dt*.34f)*rise;
+  float amp=gain*(.81f+.36f*a.loSlow+.17f*a.kick+.08f*a.word);
+  float grav=.245f+.49f*high+.17f*land;
+  RGB pink=tint.cool(lilac,.68f),deep=tint.cool(mint,.65f),sunny=tint.warm(silk,.72f);
+  float originX=yaw*(1-sm(dt,27,33)),originY=pitch*(1-sm(dt,27,33));
+  float radius=.89f-.29f*(1-rise)+.11f*cosf(dt*.35f)+.35f*land;
+  RNG gen{45679};
+  float rr=dt*.21f;
+  auto project=[&](float level,float angle,float shape,float v){
+    float depth=level-speed;
+    float Z=max(depth,.63f);
+    float spiral=angle+turn+.35f*level;
+    float fold=cosf(7*angle+.81f*rr+.37f*level);
+    float r=radius*(1+.118f*fold+.082f*cosf(3*spiral+.51f*level+rr))*(1+.14f*shape);
+    float r0=r/Z;
+    float ox=yaw+(.59f*sinf(.47f*level)-.52f*sinf(.47f*speed))/Z;
+    float oy=pitch+.36f*(cosf(.39f*level)-cosf(.39f*speed))/Z;
+    float xx=spiral+.16f*shape+.104f*v+.08f*sinf(3*angle+level*.59f);
+    return V{r0*cosf(xx)+ox,r0*sinf(xx)+oy,depth};
+  };
+  int M=360,N=534;
+  V prev[534];
+  for(int j=0;j<N;j++){
+   float frac=j/(N-1.f);
+   float depth=.69f+frac*(5.3f+8.8f*frac);
+   float level=speed+depth;
+   float u=TAU*level*.83f;
+   float e=(.11f+.67f*sq(sr(u))+.42f*ga(4.1f*cosf(u)))*sm(depth,.69f,1.52f)*(1-sm(depth,9,14.6));
+   float b=.41f*cosf(u);
+   float lum=amp*e*(.46f+.30f*depth)/(1+.43f*depth*depth);
+   float energy=lum*U*U*(.92f+11.4f*fastbell((depth-2.26f)*.47f));
+   for(int i=0;i<M;i++){
+    float theta=TAU*i/M;
+    float v=sinf(7*theta-.44f*level+rr);
+    V q=project(level,theta,b+.42f*v,v);
+    float p=sr(3*theta+.79f*level+turn);
+    float fire=sat(grav-.32f+.39f*sin(theta*2+u*.13f)+.37f*v+depth*.065f);
+    RGB col=mix(mix(pink,deep,p),mix(saffron,sunny,.41f+.54f*p),fire);
+    float stripe=.14f+1.38f*quart(sr(7*theta+level*.37f+rr*.81f));
+    glow(q,col*(energy*stripe*.75f),true);
+    if(j && i%3==0)line(prev[i],q,col*(stripe*lum*.62f));
+    prev[i]=q;
+   }
+  }
+  // Material rings and dust are fixed in space. The camera moves past them.
+  for(int j=-6;j<=40;j++){
+   float level=(j+.25f)/.83f,depth=level-speed;
+   if(depth<.62f||depth>=15.f)continue;
+   RNG g{(uint32_t)(55438+j*239)};
+   float strength=1.42f*amp*sm(depth,.62f,1.15f)*(1-sm(depth,8,15));
+   for(int k=0;k<8;k++){
+    float w=g.sym(),hot=g.num(),bias=g.sym()*.46f;
+    V last;
+    for(int i=0;i<=680;i++){
+     float theta=TAU*i/680;
+     float v=sinf(7*theta-.44f*level+rr);
+     V q=project(level+bias*.24f,theta,bias+.42f*v,v+.26f*w);
+     float tone=sr(3*theta+level+turn);
+     RGB col=mix(mix(ice,lilac,tone),honey,sat(.32f*hot+grav-.34f+.47f*v));
+     float e=strength*(.16f+sq(sr(7*theta+level*.37f+rr*.81f)))*(.18f+.73f*hot)*(.45f+.72f*a.hi);
+     if(i)line(last,q,col*(e*.42f));
+     last=q;
+     float rn=g.num(),mag=g.num();
+     if(rn>.43f){
+      V dot=project(level+rn-.59f,theta,bias+mag-.36f,v);
+      dust(dot.x,dot.y,e*mag*mag*(.87f+1.62f*a.metal),col);
+     }
+    }
+   }
+  }
+  sun(originX,originY,gain*(5+3*a.word+1.7f*a.kick+7*land),2.4f+land*3,warm);
+ }
+ // A branched minimal immersion, in the associated family of
+ // F=(w^2-w^12/6, -i(w^2+w^12/6), 4w^7/7), X=Re(exp(i eta) F).
+ // Under w -> exp(2 pi i / 7) w, X+iY rotates by 4 pi / 7.
+ void blossom(float gain){
+  float s=t-261.23f;
+  float start=sm(s,-11,-4.5),bloom=sm(s,-2.1,2.6),hymn=sm(s,7.4,12.2);
+  float sunlit=.34f+.34f*start+.32f*a.midSlow;
+  float amp=gain*(.68f+.26f*a.mid+.16f*a.kick+.1f*a.word);
+  float spark=fastbell((s-.88f)*1.7f)+.73f*fastbell((s-10.74f)*1.38f);
+  float eta=.163f*s+.41f*sinf(.32f*s);
+  float rad=.69f+.21f*start+.224f*bloom+.02f*hymn+.0016f+.009f*sinf(.82f*s);
+  float tilt=1.284f-.26f*start-.39f*bloom-.49f*hymn+.19f*sinf(s*.47f);
+  float sc=.186f+.048f*start+.019f*sinf(.38f*s+.65f)*bloom-.029f*hymn;
+  float xp=.19f*sinf(.28f*(t-219.36f))*(1-sm(t-219.36f,27,33));
+  float yp=.11f*sinf(.34f*(t-219.36f))*(1-sm(t-219.36f,27,33));
+  View view(.183f*cosf(s*.23f),tilt,s*.083f+.68f,sc,.205f,xp,yp);
+  float sunStrength=gain*(3.1f+3.2f*a.word+1.4f*a.hi+6*spark);
+  sun(xp,yp,sunStrength,2.43f+3.4f*bloom+2.21f*spark,warm);
+  int N=1872,M=214;
+  float inc=.19f*s;
+  float lamp=amp*(.22f+.19f*start+.66f*bloom)*(1+.18f*spark);
+  V prev[216];
+  RNG g{2316};
+  for(int i=0;i<=N;i++){
+    float u=TAU*i/N;
+    float C2=cosf(2*u+eta),S2=sinf(2*u+eta);
+    float C12=cosf(12*u+eta),S12=sinf(12*u+eta);
+    float C7=cosf(7*u+eta);
+    float sheen=sr(14*u+2*eta+inc);
+    float base=sr(7*u+eta-.66f*inc);
+    RGB cold=mix(marine,mint,.27f+.58f*base);
+    RGB hot=tint.warm(mix(RGB{1,.054f,.012f},warm,.09f+.87f*sheen),.74f);
+    cold=tint.cool(cold,.69f);
+    for(int j=0;j<=M;j++){
+     float k=j/(float)M;
+     float r=rad*(1-sq(1-k)*.88f-.12f*(1-k));
+     float r2=r*r,r6=cube(r2),r12=sq(r6)/6;
+     V x={r2*C2-r12*C12,r2*S2+r12*S12,(4.f/7)*r6*r*C7};
+     V q=view.project(x);
+     float crest=ga((r-1.02f)*54);
+     float flame=sat(sunlit-.86f*r+.50f*base-.25f*sheen+.23f*hymn);
+     float bands=sr(59*r+4*sheen+inc*2);
+     RGB c=mix(cold,hot,flame);
+     c=mix(c,pearl,.27f*crest+.07f*sheen);
+     float power=lamp*(.68f+.51f*sheen+.63f*base)*(.82f+.34f*q.z)*(.5f+.53f*r);
+     if(i){
+       float weight=(j==M?1.f:(j%11==0?.32f:.032f));
+       line(prev[j],q,c*(weight*power*(.72f+.75f*bands)));
+     }
+     prev[j]=q;
+     float density=power*(.09f+.25f*crest+.075f*bands+.12f*sheen);
+     glow(q,c*(density*U*U),true);
+     if(j%12==0){
+      V seed=V{g.gau(),g.gau(),g.gau()};
+      V pt=view.project(x+seed*(.051f+.045f*base));
+      float e=g.num();
+      dust(pt.x,pt.y,power*(.04f+1.64f*quart(sq(e)))*sr(s+e*42+u+1.5f*k)*(.71f+a.metal),mix(c,silk,.4f));
+     }
+    }
+  }
+ }
+ void composite(){
+  space();
+  if(t<62)sea(t,1-sm(t,54,62));
+  if(t>=54 && t<107)ribbon(pulse(t,54,59.7,97.6,107),3);
+  if(t>97 && t<157)twin(pulse(t,97,104,153.5,157));
+  if(t>154 && t<200)ribbon(pulse(t,154,156.4,194,200),2);
+  if(t>194 && t<223)vigil(pulse(t,194,198,217.4,223));
+  if(t>216 && t<253)ascent(pulse(t,216,222,246,253));
+  if(t>246 && t<283)blossom(pulse(t,246,252,276,283));
+  if(t>276 && t<313)ribbon(pulse(t,276,282,310.35,312.65),7);
+  fade=sm(t,0,1.55f);
+ }
+ // Linear HDR compositing with a seven-level bloom pyramid.
+ void lift(Screen &dst,Screen& src,float k){
+   for(int j=0;j<dst.h;j++)for(int i=0;i<dst.w;i++)dst.at(i,j)+=src.sample(i*.5f-.25f,j*.5f-.25f)*k;
+ }
+ vector<unsigned char> output(){
+  haze.blur();haze.blur();fog.blur();fog.blur();low.blur();mid.blur();
+  lift(fog,haze,1);lift(low,fog,1);lift(mid,low,1);
+  Screen e=full.shrink();
+  for(int k=0;k<mid.w*mid.h;k++) e.pix[k]+=mid.pix[k];
+  vector<Screen> blur;blur.reserve(7);blur.emplace_back(move(e));blur[0].blur();
+  for(int i=1;i<7 && blur.back().h>=5;i++){blur.emplace_back(blur.back().shrink());blur.back().blur();}
+  for(int i=blur.size()-1;i>0;i--)lift(blur[i-1],blur[i],.88f);
+  for(int k=0;k<mid.w*mid.h;k++)mid.pix[k]+=blur[0].pix[k]*.138f;
+  vector<unsigned char> dst(W*H*3);
+  RNG rnd{169};
+  for(int j=0;j<H;j++)for(int i=0;i<W;i++){
+    float u=(i-W*.5f)/H,v=(j-H*.5f)/H;
+    RGB p=full.at(i,j);
+    if(i>0 && i+1<W && j>0 && j+1<H)p=p*.672f+(full.at(i-1,j)+full.at(i+1,j)+full.at(i,j-1)+full.at(i,j+1))*.082f;
+    RGB col=p+mid.sample(i*.5f-.25f,j*.5f-.25f)+RGB{.0022f,.0038f,.010f};
+    col=col*max(.27f,1-.76f*sq(sq(u)+sq(v)));
+    int k=(j*W+i)*3;float d=.83f*rnd.sym();
+    dst[k]=fade*encode(col.r,d);dst[k+1]=fade*encode(col.g,d);dst[k+2]=fade*encode(col.b,d);
+  }
+  return dst;
+ }
+};
+vector<unsigned char> film(int w,int f){
+ if(f>=7512)return render(w,f);
+ Frame b(w,f);b.composite();
+ auto rgb=b.output();
+ if(f>=7440){
+  auto thread=render(w,f);
+  float s=sm(b.t,310.23,313.f);
+  for(size_t i=0;i<rgb.size();i++) rgb[i]=mix(float(rgb[i]),float(thread[i]),s)+.5f;
+ }
+ return rgb;
+}
+int main(int argc,char** argv){
+ if(argc<4)return 1;
+ initNoise(); FILE *file=fopen("music.dat","r"); if(!file)return 2;
+ for(auto& a:ctrl)if(fscanf(file,"%f%f%f%f%f%f%f%f%f",&a.bass,&a.mid,&a.hi,&a.loSlow,&a.midSlow,&a.hiSlow,&a.kick,&a.word,&a.metal)!=9)return 3;
+ fclose(file);
+ float tintStrength=1.f;
+ if(const char* setting=getenv("ZOV_TINT")){
+  char *end=nullptr;
+  double v=strtod(setting,&end);
+  // The finite check must survive compilation using -ffast-math.
+  uint64_t bits=0;
+  static_assert(sizeof(v)==sizeof(bits),"Expected an IEEE binary64 double");
+  memcpy(&bits,&v,sizeof(bits));
+  if(end==setting||*end||((bits>>52)&2047)==2047||v<0||v>1.4){
+   fprintf(stderr,"ZOV_TINT must be a number in [0, 1.4]\n");
+   return 6;
+  }
+  tintStrength=float(v);
+ }
+ prepareMusic(tintStrength);
+ int w=atoi(argv[1]),start=atoi(argv[2]),end=atoi(argv[3]),threads=argc>=5?atoi(argv[4]):6;
+ if(w%32 || w<320 || start<0||end>8448||start>=end||threads<1)return 4;
+ double t=omp_get_wtime();
+ #pragma omp parallel for ordered schedule(dynamic,1) num_threads(threads)
+ for(int f=start;f<end;f++){
+  auto rgb=film(w,f);
+  #pragma omp ordered
+  {
+   if(fwrite(rgb.data(),1,rgb.size(),stdout)!=rgb.size())exit(5);
+   if((f-start)%24==0)fprintf(stderr,"%d (%.2fs) - %.2f fps\n",f,f/24.,(f-start+1)/(omp_get_wtime()-t));
+  }
+ }
+ return 0;
+}

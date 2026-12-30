@@ -1,0 +1,9 @@
+# Renders, audio and other generated files stay out of the repository
+*.mp4
+*.mkv
+*.mov
+*.flac
+*.wav
+*.png
+*.rgb
+__pycache__/
