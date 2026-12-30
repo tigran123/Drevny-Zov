@@ -67,7 +67,7 @@ struct Screen{
 // row k is centred on (k+.5)/24 s. The picture has `fps` frames a second, and
 // frame f shows the time (f+.5)/fps. ctrl and palette hold one entry per frame.
 constexpr int ROWS=8448,SECONDS=352;
-static int fps=24;
+static int fps=60;
 struct Control {float bass,mid,hi,loSlow,midSlow,hiSlow,kick,word,metal;} music[ROWS];
 static vector<Control> ctrl;
 #include "color.hpp"

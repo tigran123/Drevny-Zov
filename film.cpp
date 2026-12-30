@@ -1,5 +1,5 @@
 // Древний зов — colour cut. Time in seconds from Master 2.
-// 24 frames/s unless ZOV_FPS sets another rate.
+// 60 frames/s unless ZOV_FPS sets another rate.
 // The last scene is the "Seven turns" study.
 #include "light.hpp"
 #include <cstring>

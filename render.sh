@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Usage ./render.sh input.flac [output.mp4] [width] [render threads] [start seconds] [end seconds]
-# ZOV_FPS sets the frame rate, 24 unless given. The renderer reads it as well.
+# ZOV_FPS sets the frame rate, 60 unless given. The renderer reads it as well.
 audio=$(realpath -- "${1:?Provide the original Master 2 FLAC}")
 out=$(realpath -m -- "${2:-Drevny-zov.mp4}")
 width=${3:-1920}
 threads=${4:-6}
 start=${5:-0}
 end=${6:-352}
-fps=${ZOV_FPS:-24}
+fps=${ZOV_FPS:-60}
 export ZOV_FPS="$fps"
 cd -- "$(dirname -- "$0")"
 [[ -f "$audio" && -s music.dat ]] || { echo "Missing input or music.dat" >&2; exit 1; }
