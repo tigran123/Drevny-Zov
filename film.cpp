@@ -218,7 +218,7 @@ struct Frame {
    if(mag>.986f)flare(W*.5f+x*H,H*(.5f-y),bright*.154f,tone,.68f+.46f*z);
   }
  }
- // «Мириады миров»: ten times as many stars again, in the same slowly turning
+ // «Мириады миров»: twenty times as many stars again, in the same slowly turning
  // space. Each is a dot .8 pixel in radius whatever the frame size, so a
  // taller frame resolves more of them. The number of stars brighter than a
  // given light is inversely proportional to it, so every octave of brightness
@@ -228,7 +228,7 @@ struct Frame {
   if(myriad<=0||t<44)return;
   RNG g{90217};
   Twist axis(.063f*sinf(t*.045f)+.009f*t);
-  int n=int(57500*myriad);
+  int n=int(115000*myriad);
   for(int i=0;i<n;i++){
    float angle=TAU*g.num(),z=sq(g.num()),r=sqrtf(g.num())*1.41f;
    float u=g.num(),gl=g.num(),phase=g.num()*TAU,late=g.num();

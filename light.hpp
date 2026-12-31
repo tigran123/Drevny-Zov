@@ -266,8 +266,9 @@ void universe(Screen &b,Cam c){
    if(mag>.992f)star(b,{a,d,1},gain*.059f,S,tone,R);
    else b.spot(a,d,S*R,tone*(gain*S*S));
  }
- // The deep field of film.cpp goes on here: as dense, with the same law of
- // brightness, and two of its stars in five gathered along the band of the nebula.
+ // The deep field of film.cpp goes on here with the same law of brightness.
+ // Three stars in five are spread evenly, half as densely as there, and two
+ // are gathered along the band of the nebula.
  RNG far{71933};
  int n=int(108000*myriad);
  for(int i=0;i<n;i++){
