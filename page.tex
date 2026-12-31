@@ -1,0 +1,49 @@
+% The page of formulae for «Древний зов»: white on black, 32 x 18 cm (16:9).
+% page.py draws the four plots and turns this into page.pgm.
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath,amssymb,graphicx}
+\DeclareMathOperator{\re}{Re}
+\DeclareMathOperator{\im}{Im}
+\newcommand{\fm}{\fontsize{14.4}{21}\selectfont}
+\newcommand{\lab}[1]{{\fontsize{12}{14}\selectfont\itshape #1}}
+\newcommand{\head}[1]{{\fontsize{13}{15}\selectfont\textsc{#1}}}
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,every node/.style={text=white,inner sep=0pt,outer sep=0pt}]
+ \fill[black] (0,0) rectangle (32,18);
+ \useasboundingbox (0,0) rectangle (32,18);
+ \draw[white,line width=.6pt] (.45,.45) rectangle (31.55,17.55);
+
+ % --- Torus knots
+ \node[anchor=west] at (1.2,16.75) {\head{Торические узлы}\quad\fm$T(2,n)$};
+ \node[anchor=south west] at (1.5,11.55) {\includegraphics[width=13.2cm]{knots.pdf}};
+ \node at (3.75,11.45) {\fm$T(2,3)$};
+ \node at (8.15,11.45) {\fm$T(2,2)$};
+ \node at (12.55,11.45) {\fm$T(2,7)$};
+ \node[anchor=west] at (1.2,10.35) {\fm$C(\theta)=\bigl((1+a\cos\beta)\cos\alpha,\ (1+a\cos\beta)\sin\alpha,\ a\sin\beta\bigr)$};
+ \node[anchor=west] at (1.2,9.45) {\fm$\alpha=\dfrac{2\theta}{d},\quad \beta=\dfrac{n\theta}{d}+\varphi+\pi j,\quad d=\gcd(2,n),\quad 0\le j<d$};
+
+ % --- Gyroid
+ \node[anchor=west] at (18.0,16.75) {\head{Гироид}};
+ \node[anchor=south west] at (18.0,9.75) {\includegraphics[width=6.4cm]{gyroid.png}};
+ \node[anchor=west] at (25.0,14.2) {\fm$\begin{aligned}&\sin x\cos y+\sin y\cos z\\&\quad{}+\sin z\cos x=0\end{aligned}$};
+ \node[anchor=west] at (25.0,11.9) {\fm$x^2+y^2+z^2\le\rho^2$};
+
+ % --- The surface «Имя»
+ \node[anchor=west] at (1.2,8.05) {\head{Минимальная поверхность <<Имя>>}};
+ \node[anchor=south west] at (0.9,1.0) {\includegraphics[width=6.2cm]{name.pdf}};
+ \node[anchor=west] at (7.2,6.35) {\fm$F(w)=\Bigl(w^2-\dfrac{w^{12}}{6},\ -i\Bigl(w^2+\dfrac{w^{12}}{6}\Bigr),\ \dfrac{4w^7}{7}\Bigr)$};
+ \node[anchor=west] at (7.2,4.75) {\fm$X(w)=\re\bigl(e^{i\eta}F(w)\bigr),\qquad F'\!\cdot F'=0$};
+ \node[anchor=west] at (7.2,3.35) {\fm$\zeta=e^{i\eta/2}\,w^{7/2},\qquad \mathrm{II}=\dfrac{80}{49}\,\re\bigl(d\zeta^2\bigr)$};
+ \node[anchor=west] at (7.2,2.0) {\lab{линии кривизны}\quad\fm$\re\zeta=\mathrm{const},\ \ \im\zeta=\mathrm{const}$};
+
+ % --- Seven turns
+ \node[anchor=west] at (18.0,8.05) {\head{Семь оборотов}};
+ \node[anchor=south west] at (17.7,1.0) {\includegraphics[width=6.4cm]{seven.pdf}};
+ \node[anchor=west] at (24.9,6.2) {\fm$z=w^7$};
+ \node[anchor=west] at (24.9,4.9) {\fm$w=\rho\,e^{i\theta}\ \Longrightarrow\ z=\rho^7e^{7i\theta}$};
+ \node[anchor=west] at (24.9,3.6) {\fm$\bigl(\re w,\ \im w,\ \im z\bigr)$};
+\end{tikzpicture}
+\end{document}

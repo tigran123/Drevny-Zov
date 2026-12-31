@@ -75,6 +75,25 @@ static float membrane=.7f;
 // This share of the light that the silk of a ribbon has in the sharpest of its
 // screens goes to fibres drawn along it at full size. At 0 there are none.
 static float fibre=.5f;
+// The page of formulae has this many times its usual light. At 0 there is no
+// page. page.pgm holds it, white on black, as page.py typesets it.
+static float leaf=1;
+static vector<unsigned char> sheet;
+static int sheetW=0,sheetH=0;
+bool loadPage(){
+ FILE* file=fopen("page.pgm","rb");
+ if(!file)return false;
+ int w=0,h=0,top=0;
+ bool ok=fscanf(file,"P5 %d %d %d",&w,&h,&top)==3&&top==255&&w>=16&&h>=16&&w<=16384&&h<=16384;
+ if(ok){
+  fgetc(file);
+  sheet.resize(size_t(w)*h);
+  ok=fread(sheet.data(),1,sheet.size(),file)==sheet.size();
+  sheetW=w;sheetH=h;
+ }
+ fclose(file);
+ return ok;
+}
 struct Frame {
  int W,H;float t,U;Control a; Tint tint;
  Screen full,mid,low,fog,haze;
@@ -250,6 +269,74 @@ struct Frame {
    float rise=44+9*(.7f*u+.3f*late);
    float bright=light*(.64f+.31f*sinf(phase+t*(.25f+z))+.32f*a.metal)*sm(t,rise,rise+2.5f);
    dust(x,y,bright,mix(ice,silk,gl),.8f/U);
+  }
+ }
+ // A page of formulae and flat plots of what the film goes on to show: the
+ // knots of the ribbons, the gyroid, «Имя» and the seven turns. It is light on
+ // the dark sky, as chalk on a blackboard, and everything else shines through
+ // it. It hangs at a slant low on the right, a little way off. From the start
+ // it turns about its own long axis and recedes in a straight line, slowly
+ // while there is time to read it and then faster and faster, until at 00:28 it
+ // is a point and is gone. A sheet has the same brightness at any distance, and
+ // it dims as it turns its edge to us.
+ void page(){
+  const float T=28;
+  if(leaf<=0||sheet.empty()||t>=T)return;
+  float tau=t/T;
+  // One over its distance.
+  float near=powf(1-cube(tau),1.5f);
+  // Half its width, in frame heights.
+  float size=.42f*near;
+  if(2*size*H<2)return;
+  // It makes for this point of the frame.
+  const V vanish{.56f,-.33f,0};
+  float cx=vanish.x+(.38f-vanish.x)*near,cy=vanish.y+(-.17f-vanish.y)*near;
+  // It passes edge-on at 00:24 and shows its back for the last seconds.
+  Twist pitch((-14+34*tau+150*quart(tau))*(TAU/360)),yaw(-.34f+.25f*tau),roll(.13f+.30f*sq(tau));
+  V e1=roll.rz(yaw.ry({1,0,0})),e2=roll.rz(yaw.ry(pitch.rx({0,1,0})));
+  float facing=fabsf(e1.x*e2.y-e1.y*e2.x);
+  const float d=.32f,aspect=.5625f;
+  // With an open shutter each of the two instants gives half.
+  float light=.14f*leaf*sm(t,1,5)*facing*(tape?.5f:1.f);
+  const RGB chalk{.82f,.91f,1.f};
+  // The sheet itself, between the lines.
+  const float veil=.0135f*255;
+  // The point of the page under a pixel, in cells of the sheet.
+  auto locate=[&](float X,float Y,float& u,float& v){
+   float sx=((X-.5f*W)/H-cx)/size,sy=(.5f-Y/H-cy)/size;
+   float a00=e1.x+sx*d*e1.z,a01=e2.x+sx*d*e2.z,a10=e1.y+sy*d*e1.z,a11=e2.y+sy*d*e2.z;
+   float det=a00*a11-a01*a10;
+   if(fabsf(det)<1e-6f)return false;
+   float p=(sx*a11-sy*a01)/det,q=(sy*a00-sx*a10)/det;
+   if(1-d*(p*e1.z+q*e2.z)<.3f)return false;
+   u=(p+1)*.5f*sheetW-.5f;v=(aspect-q)*(sheetH/(2*aspect))-.5f;
+   return true;
+  };
+  float x0=1e9f,x1=-1e9f,y0=1e9f,y1=-1e9f;
+  for(int k=0;k<4;k++){
+   float p=k&1?1:-1,q=k&2?aspect:-aspect;
+   V P=e1*p+e2*q;
+   float s=size/max(.3f,1-d*P.z);
+   float X=.5f*W+H*(cx+P.x*s),Y=H*(.5f-cy-P.y*s);
+   x0=min(x0,X);x1=max(x1,X);y0=min(y0,Y);y1=max(y1,Y);
+  }
+  int i0=max(0,(int)floorf(x0)-1),i1=min(W-2,(int)ceilf(x1)+1),j0=max(0,(int)floorf(y0)-1),j1=min(H-2,(int)ceilf(y1)+1);
+  for(int J=j0;J<=j1;J++)for(int I=i0;I<=i1;I++){
+   float u,v,ua,va,ub,vb;
+   if(!locate(I,J,u,v)||!locate(I+1,J,ua,va)||!locate(I,J+1,ub,vb))continue;
+   ua-=u;va-=v;ub-=u;vb-=v;
+   // The mean of the sheet over what the pixel covers of it.
+   int nx=min(64,max(1,(int)ceilf(hypotf(ua,va)))),ny=min(64,max(1,(int)ceilf(hypotf(ub,vb))));
+   float sum=0;
+   for(int b=0;b<ny;b++)for(int a=0;a<nx;a++){
+    float fx=(a+.5f)/nx-.5f,fy=(b+.5f)/ny-.5f;
+    float uu=u+fx*ua+fy*ub,vv=v+fx*va+fy*vb;
+    if(uu<0||vv<0||uu>=sheetW-1||vv>=sheetH-1)continue;
+    int iu=int(uu),iv=int(vv);
+    const unsigned char* r=&sheet[size_t(iv)*sheetW+iu];
+    sum+=mix(mix(float(r[0]),float(r[1]),uu-iu),mix(float(r[sheetW]),float(r[sheetW+1]),uu-iu),vv-iv)+veil;
+   }
+   if(sum>0)full.at(I,J)+=chalk*(light*sum/(255*nx*ny));
   }
  }
  // A slowly drifting volume: integrate a height-localized Gaussian mixture
@@ -1026,6 +1113,7 @@ struct Frame {
  void composite(){
   mark(1);space();
   mark(10);myriads();
+  page();
   mark(2);if(t<62)sea(t,1-sm(t,54,62));
   mark(3);if(t>=54 && t<107)ribbon(pulse(t,54,59.7,97.6,107),3);
   mark(4);if(t>97 && t<157)twin(pulse(t,97,104,153.5,157));
@@ -1098,7 +1186,11 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre)||!number("ZOV_PAGE",4,leaf))return 6;
+ if(leaf>0&&!loadPage()){
+  fprintf(stderr,"page.pgm is missing or is not an 8-bit PGM. python3 page.py makes it, ZOV_PAGE=0 does without it\n");
+  return 7;
+ }
  if(const char* setting=getenv("ZOV_FINE")){
   char *end=nullptr;
   long v=strtol(setting,&end,10);
