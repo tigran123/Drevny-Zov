@@ -828,8 +828,9 @@ struct Frame {
      if(j%K==0){
       int l=j/K;
       if(i){
+       // The net stands in for the faint circles and has their light.
        float weight=(l==M?1.f:(l%11==0?.32f:.032f));
-       line(prev[l],q,c*(weight*power*(.72f+.75f*bands)));
+       if(l==M||l%11==0||netting<=0)line(prev[l],q,c*(weight*power*(.72f+.75f*bands)));
       }
       prev[l]=q;
      }
