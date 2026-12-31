@@ -68,6 +68,9 @@ struct Screen{
 // frame f shows the time (f+.5)/fps. ctrl and palette hold one entry per frame.
 constexpr int ROWS=8448,SECONDS=352;
 static int fps=60;
+// The deep field of stars has this many times its usual number. At 0 the sky
+// and the closing galaxy are as they were without it.
+static float myriad=1;
 struct Control {float bass,mid,hi,loSlow,midSlow,hiSlow,kick,word,metal;} music[ROWS];
 static vector<Control> ctrl;
 #include "color.hpp"

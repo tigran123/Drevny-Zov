@@ -218,6 +218,30 @@ struct Frame {
    if(mag>.986f)flare(W*.5f+x*H,H*(.5f-y),bright*.154f,tone,.68f+.46f*z);
   }
  }
+ // «Мириады миров»: ten times as many stars again, in the same slowly turning
+ // space. Each is a dot .8 pixel in radius whatever the frame size, so a
+ // taller frame resolves more of them. The number of stars brighter than a
+ // given light is inversely proportional to it, so every octave of brightness
+ // holds the same light. They come out on the line itself, 00:44-00:57, the
+ // brighter ones first, and stay.
+ void myriads(){
+  if(myriad<=0||t<44)return;
+  RNG g{90217};
+  Twist axis(.063f*sinf(t*.045f)+.009f*t);
+  int n=int(57500*myriad);
+  for(int i=0;i<n;i++){
+   float angle=TAU*g.num(),z=sq(g.num()),r=sqrtf(g.num())*1.41f;
+   float u=g.num(),gl=g.num(),phase=g.num()*TAU,late=g.num();
+   V p=axis.rz({r*cosf(angle),r*sinf(angle),z});
+   float k=.74f+.38f*z;
+   float x=p.x*k+.19f*sinf(t*.047f)*z,y=p.y*k+.074f*cosf(t*.035f)*z;
+   // From .003 to .04. The faintest of the stars in space() give .005.
+   float light=.003f/mix(.075f,1.f,u);
+   float rise=44+9*(.7f*u+.3f*late);
+   float bright=light*(.64f+.31f*sinf(phase+t*(.25f+z))+.32f*a.metal)*sm(t,rise,rise+2.5f);
+   dust(x,y,bright,mix(ice,silk,gl),.8f/U);
+  }
+ }
  // A slowly drifting volume: integrate a height-localized Gaussian mixture
  // along depth. On collapse its centre surface becomes optically prominent.
  void sea(float time,float gain){
@@ -819,6 +843,7 @@ struct Frame {
  }
  void composite(){
   mark(1);space();
+  mark(10);myriads();
   mark(2);if(t<62)sea(t,1-sm(t,54,62));
   mark(3);if(t>=54 && t<107)ribbon(pulse(t,54,59.7,97.6,107),3);
   mark(4);if(t>97 && t<157)twin(pulse(t,97,104,153.5,157));
@@ -891,7 +916,7 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad))return 6;
  if(const char* setting=getenv("ZOV_FINE")){
   char *end=nullptr;
   long v=strtol(setting,&end,10);
