@@ -75,6 +75,11 @@ static float membrane=.7f;
 // This share of the light that the silk of a ribbon has in the sharpest of its
 // screens goes to fibres drawn along it at full size. At 0 there are none.
 static float fibre=.5f;
+// This share of the light that the near walls of the tunnel have in the
+// sharpest of their screens goes to grains set in the walls. At 0 there are
+// none.
+static float grit=.35f;
+inline uint32_t mingle(uint32_t x){x^=x>>16;x*=0x7feb352dU;x^=x>>15;x*=0x846ca68bU;x^=x>>16;return x;}
 // The page of formulae has this many times its usual light. At 0 there is no
 // page. page.pgm holds it, white on black, as page.py typesets it.
 static float leaf=1;
@@ -920,6 +925,17 @@ struct Frame {
     float xx=spiral+.16f*shape+.104f*v+.08f*sinf(3*angle+level*.59f);
     return V{r0*cosf(xx)+ox,r0*sinf(xx)+oy,depth};
   };
+  // The colour of the wall at a point, and the light of its seven stripes.
+  auto tone=[&](float level,float depth,float u,float theta,float v,RGB& col,float& stripe){
+    float p=sr(3*theta+.79f*level+turn);
+    float fire=sat(grav-.32f+.39f*sin(theta*2+u*.13f)+.37f*v+depth*.065f);
+    col=mix(mix(pink,deep,p),mix(saffron,sunny,.41f+.54f*p),fire);
+    stripe=.14f+1.38f*quart(sr(7*theta+level*.37f+rr*.81f));
+  };
+  // The grains take their light from the walls no farther than this, and all
+  // of their share no farther than `close`. Beyond, they would lie closer
+  // together than the pixels of a 3840x2160 frame.
+  const float close=3,far=5.5f;
   // The walls are one continuous sheet. Rings are spaced by their distance
   // on the screen, which falls as the square of the depth, so no lattice
   // stands still while the tunnel flows through it. The original 534 rings lay
@@ -945,20 +961,62 @@ struct Frame {
     float v=sinf(7*theta-.44f*level+rr);
     q=project(level,theta,b+.42f*v,v);
     if(cull&&(fabsf(q.x)>.9f||fabsf(q.y)>.51f))return false;
-    float p=sr(3*theta+.79f*level+turn);
-    float fire=sat(grav-.32f+.39f*sin(theta*2+u*.13f)+.37f*v+depth*.065f);
-    col=mix(mix(pink,deep,p),mix(saffron,sunny,.41f+.54f*p),fire);
-    stripe=.14f+1.38f*quart(sr(7*theta+level*.37f+rr*.81f));
+    tone(level,depth,u,theta,v,col,stripe);
     return true;
    };
    V q;RGB col;float stripe;
+   float sharp=1-grit*(1-sm(depth,close,far));
    for(int i=0;i<M;i++)
-    if(wall(TAU*(i+offset)/M,q,col,stripe,true))glow(q,col*(energy*stripe*.75f),true);
+    if(wall(TAU*(i+offset)/M,q,col,stripe,true))glow(q,col*(energy*stripe*.75f),true,sharp);
    // Every third of the original 360 meridians carries a line.
    for(int i=0;i<120;i++){
     wall(TAU*i/120,q,col,stripe,false);
     if(ring)line(prev[i],q,col*(stripe*lum*.62f));
     prev[i]=q;
+   }
+  }
+  // «От глины до высших сфер». The near walls are set with grains, which have
+  // the light that the sheet around each gave up. A grain is a dot .8 pixel in
+  // radius whatever the frame size, and it is fixed in the wall, so it flies
+  // past with the wall. Low in the tunnel the grains lie anywhere: clay. As
+  // the levels rise they leave their places one by one for the nearest of the
+  // 240 original meridians that carry no line, and string out along it. At
+  // the top all 360 meridians are lines of light, 120 drawn and 240 of grains.
+  // Along the tunnel a grain stays where chance put it, so nothing repeats at
+  // the pace of the frames.
+  if(grit>0){
+   const int COLS=1440;
+   const float ROW=1/96.f;
+   for(int row=(int)ceilf((speed+.69f)/ROW-.5f);(row+.5f)*ROW-speed<far;row++){
+    float level=(row+.5f)*ROW,depth=level-speed;
+    float u=TAU*level*.83f;
+    float e=(.11f+.67f*sq(sr(u))+.42f*ga(4.1f*cosf(u)))*sm(depth,.69f,1.52f)*(1-sm(depth,9,14.6));
+    float b=.41f*cosf(u);
+    float lum=amp*e*(.46f+.30f*depth)/(1+.43f*depth*depth);
+    // The light of the sheet over one cell, as the rings above lay it. A point
+    // of the half-size screen is worth four of the full one.
+    float cell=lum*(.92f+11.4f*fastbell((depth-2.26f)*.47f))*533/sqrtf(28.09f+35.2f*(depth-.69f))*360*ROW/COLS;
+    float share=4*.17f*.75f*grit*(1-sm(depth,close,far))*cell;
+    float order=sm(level,2,17);
+    // One group to a row, so that a row entering leaves the others paired.
+    mark(5000+(row&2047));
+    for(int k=0;k<COLS;k++){
+     RNG lot{mingle(uint32_t(row)*0x9E3779B1U^(uint32_t(k)*0x85EBCA6BU+0x165667B1U))|1};
+     float home=TAU*(k+lot.num())/COLS,along=(row+lot.num())*ROW;
+     float weight=(.1f+quart(lot.num()))*(1/.3f),joins=.75f*lot.num();
+     // The nearest meridian of the 360 that is not one of the 120 with a line.
+     float m=home*(360/TAU);
+     int rail=(int)lroundf(m);
+     if(rail%3==0)rail+=m>rail?1:-1;
+     float theta=home+(rail*(TAU/360)-home)*sm(order,joins,joins+.25f);
+     float v=sinf(7*theta-.44f*along+rr);
+     V q=project(along,theta,b+.42f*v,v);
+     // With an open shutter every grain is taped, so that the pairs hold.
+     if(!tape&&(fabsf(q.x)>.9f||fabsf(q.y)>.51f))continue;
+     RGB col;float stripe;
+     tone(along,along-speed,u,home,sinf(7*home-.44f*along+rr),col,stripe);
+     dust(q.x,q.y,share*stripe*weight,col,.8f/U);
+    }
    }
   }
   // Material rings and dust are fixed in space. The camera moves past them.
@@ -1186,7 +1244,7 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre)||!number("ZOV_PAGE",4,leaf))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre)||!number("ZOV_PAGE",4,leaf)||!number("ZOV_GRAINS",1,grit))return 6;
  if(leaf>0&&!loadPage()){
   fprintf(stderr,"page.pgm is missing or is not an 8-bit PGM. python3 page.py makes it, ZOV_PAGE=0 does without it\n");
   return 7;
