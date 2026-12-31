@@ -63,8 +63,9 @@ inline float mist(float x,float y){
 // dust stay on the original lattice, and K=1 gives the original picture.
 static int fineness=0;
 // The shutter is open for this part of the time between two frames, centred
-// on the time of the frame. At 0 a frame shows a single instant.
-static float shutter=.5f;
+// on the time of the frame. At 0 a frame shows a single instant. At 60
+// frames/s nothing travels far enough between frames for it to show.
+static float shutter=0;
 // The net of curvature lines on the surface of «Имя» has this many times its
 // usual number of lines. At 0 there is no net.
 static float netting=1;
