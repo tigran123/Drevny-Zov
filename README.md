@@ -110,6 +110,8 @@ ZOV_STARS=0 bash render.sh "$master" sky-before.mp4 3840 6 42 58
 ZOV_STARS=2 bash render.sh "$master" sky-twice.mp4  3840 6 42 58
 ```
 
+С 05:10 небо рисует `universe()` из `light.hpp`. Там глубокое поле продолжается с той же плотностью и тем же законом яркости, и ещё две звезды из каждых пяти собраны вдоль полосы туманности.
+
 ## Быстрый старт в Linux
 
 В каталоге с render.sh нужны g++ с OpenMP и FFmpeg с ffprobe, libx264 и AAC. В архив уже вложен music.dat. Для звука укажи свой файл Drevny-zov-v2-cover1-master2.flac. Мастер целиком в архив не входит.

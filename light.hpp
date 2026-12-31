@@ -266,6 +266,20 @@ void universe(Screen &b,Cam c){
    if(mag>.992f)star(b,{a,d,1},gain*.059f,S,tone,R);
    else b.spot(a,d,S*R,tone*(gain*S*S));
  }
+ // The deep field of film.cpp goes on here: as dense, with the same law of
+ // brightness, and two of its stars in five gathered along the band of the nebula.
+ RNG far{71933};
+ int n=int(108000*myriad);
+ for(int i=0;i<n;i++){
+   float z=sq(far.num()),x=far.sym()*1.48f,y=far.sym()*.91f;
+   float u=far.num(),tw=far.num()*TAU,hue=far.num(),lane=far.gau();
+   if(i%5>2)y=lane*.09f-x*.32f-.06f;
+   float drift=.0035f+.009f*z*z;
+   x-=drift*c.dt; y+=drift*1.2f*sinf(c.dt*.17f)-.028f*c.open;
+   float zoom=1+drift*(6*c.open+13*c.finale); x*=zoom;y*=zoom;
+   float gain=.003f/mix(.075f,1.f,u)*((.73f+.26f*sinf(tw+c.dt*(.39f+z)))+c.a.metal*.25f);
+   b.spot(c.W*.5f+x*c.H,(.5f+y)*c.H,.8f,mix(ice,honey,hue)*(gain*S*S));
+ }
 }
 void pollen(Screen& b,Cam c){
  float S=c.H/720.f;
