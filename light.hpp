@@ -384,6 +384,16 @@ void return_of_light(Screen& b,Cam c){
  star(b,{b.w*.5f,b.h*.5f,0},(.5f+3.3f*c.ray+.55f*c.a.word)*energy,S,honey,4.f);
 }
 unsigned char encode(float y,float noise){return (unsigned char)min(255.f,max(0.f,255.f*sqrtf(y*y/(y*y+.86f*y+.026f))+noise+.5f));}
+// The output has 8 bits to a channel, or 16 with the low byte first. In 8
+// bits a little noise hides the steps, and a fade scales the level after it is
+// rounded. In 16 bits the steps are 257 times finer: there is no noise, and a
+// fade scales the level before it is rounded.
+static int bits=8;
+inline void put(unsigned char* at,float y,float noise,float fade){
+ if(bits==8){*at=fade*encode(y,noise);return;}
+ unsigned v=(unsigned)min(65535.f,max(0.f,fade*65535.f*sqrtf(y*y/(y*y+.86f*y+.026f))+.5f));
+ at[0]=v&255;at[1]=v>>8;
+}
 vector<unsigned char> render(int W,int f){
  Cam c(W,f);int H=c.H;
  Screen b(W,H);
@@ -405,7 +415,7 @@ vector<unsigned char> render(int W,int f){
   auto& x=blur[i-1];auto &y=blur[i];
   for(int j=0;j<x.h;j++)for(int k=0;k<x.w;k++)x.at(k,j)+=y.sample((k-.5f)*.5f,(j-.5f)*.5f)*.934f;
  }
- vector<unsigned char> dest(W*H*3);RNG rnd{1323};
+ vector<unsigned char> dest(W*H*3*(bits/8));RNG rnd{1323};
  for(int j=0;j<H;j++)for(int i=0;i<W;i++){
   
   RGB p=b.at(i,j);
@@ -417,9 +427,10 @@ vector<unsigned char> render(int W,int f){
   float dx=(i-sun.x)/H,dy=(j-sun.y)/H;
   float streak=expf(-fabsf(dx)*10.f-fabsf(dy)*560.f)+.18f*expf(-fabsf(dx)*6.f-fabsf(dy)*150.f);
   p+=RGB{1,.51f,.16f}*(streak*(.074f+.065f*c.a.mid+.32f*c.heart)*(1-ease((c.dt-21.4f)/5.5f)));
-  int idx=3*(j*W+i);
+  const int wide=bits/8;
+  int idx=3*wide*(j*W+i);
   float noise=rnd.sym()*.81f;
-  dest[idx]=c.fade*encode(p.r,noise);dest[idx+1]=c.fade*encode(p.g,noise);dest[idx+2]=c.fade*encode(p.b,noise);
+  put(&dest[idx],p.r,noise,c.fade);put(&dest[idx+wide],p.g,noise,c.fade);put(&dest[idx+2*wide],p.b,noise,c.fade);
  }
  return dest;
 }

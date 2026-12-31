@@ -1,5 +1,6 @@
 // Древний зов — colour cut. Time in seconds from Master 2.
-// 60 frames/s unless ZOV_FPS sets another rate.
+// 60 frames/s unless ZOV_FPS sets another rate. The frames go to the standard
+// output as rgb24, or as rgb48le with ZOV_BITS=16.
 // The last scene is the "Seven turns" study.
 #include "light.hpp"
 #include <cstring>
@@ -1249,7 +1250,8 @@ struct Frame {
   for(int i=1;i<7 && blur.back().h>=5;i++){blur.emplace_back(blur.back().shrink());blur.back().blur();}
   for(int i=blur.size()-1;i>0;i--)lift(blur[i-1],blur[i],.88f);
   for(int k=0;k<mid.w*mid.h;k++)mid.pix[k]+=blur[0].pix[k]*.138f;
-  vector<unsigned char> dst(W*H*3);
+  const int wide=bits/8;
+  vector<unsigned char> dst(W*H*3*wide);
   RNG rnd{169};
   for(int j=0;j<H;j++)for(int i=0;i<W;i++){
     float u=(i-W*.5f)/H,v=(j-H*.5f)/H;
@@ -1257,8 +1259,8 @@ struct Frame {
     if(i>0 && i+1<W && j>0 && j+1<H)p=p*.672f+(full.at(i-1,j)+full.at(i+1,j)+full.at(i,j-1)+full.at(i,j+1))*.082f;
     RGB col=p+mid.sample(i*.5f-.25f,j*.5f-.25f)+RGB{.0022f,.0038f,.010f};
     col=col*max(.27f,1-.76f*sq(sq(u)+sq(v)));
-    int k=(j*W+i)*3;float d=.83f*rnd.sym();
-    dst[k]=fade*encode(col.r,d);dst[k+1]=fade*encode(col.g,d);dst[k+2]=fade*encode(col.b,d);
+    int k=(j*W+i)*3*wide;float d=.83f*rnd.sym();
+    put(&dst[k],col.r,d,fade);put(&dst[k+wide],col.g,d,fade);put(&dst[k+2*wide],col.b,d,fade);
   }
   return dst;
  }
@@ -1272,7 +1274,11 @@ vector<unsigned char> film(int w,int f){
  if(f>=310*fps){
   auto thread=render(w,f);
   float s=sm(b.t,310.23,313.f);
-  for(size_t i=0;i<rgb.size();i++) rgb[i]=mix(float(rgb[i]),float(thread[i]),s)+.5f;
+  if(bits==8)for(size_t i=0;i<rgb.size();i++) rgb[i]=mix(float(rgb[i]),float(thread[i]),s)+.5f;
+  else for(size_t i=0;i<rgb.size();i+=2){
+   unsigned v=mix(float(rgb[i]|rgb[i+1]<<8),float(thread[i]|thread[i+1]<<8),s)+.5f;
+   rgb[i]=v&255;rgb[i+1]=v>>8;
+  }
  }
  return rgb;
 }
@@ -1321,6 +1327,13 @@ int main(int argc,char** argv){
    return 6;
   }
   fps=int(v);
+ }
+ if(const char* setting=getenv("ZOV_BITS")){
+  if(strcmp(setting,"8")&&strcmp(setting,"16")){
+   fprintf(stderr,"ZOV_BITS must be 8 or 16\n");
+   return 6;
+  }
+  bits=atoi(setting);
  }
  prepareMusic(tintStrength);
  // First and end frame are counted at the chosen rate.
