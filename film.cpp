@@ -65,6 +65,9 @@ static int fineness=0;
 // The shutter is open for this part of the time between two frames, centred
 // on the time of the frame. At 0 a frame shows a single instant.
 static float shutter=.5f;
+// The net of curvature lines on the surface of «Имя» has this many times its
+// usual number of lines. At 0 there is no net.
+static float netting=1;
 struct Frame {
  int W,H;float t,U;Control a; Tint tint;
  Screen full,mid,low,fog,haze;
@@ -840,6 +843,60 @@ struct Frame {
      }
     }
   }
+  if(netting<=0)return;
+  // The surface's own lines of curvature. Put zeta = exp(i eta/2) w^(7/2). The
+  // second fundamental form is a real multiple of Re(d zeta^2), so the lines
+  // are Re zeta = const and Im zeta = const: a square grid in the zeta-plane,
+  // brought back through the seven branches of w = (exp(-i eta/2) zeta)^(2/7).
+  // zeta is a conformal coordinate, so the cells are curvilinear squares. As
+  // eta runs, the grid turns at half its rate and the net slides over the
+  // surface. Lines a tenth apart in zeta are bold, with `fine` cells between.
+  // at() gives the point of the surface at w = r exp(iu) and the light of a
+  // line there, as in the loop above.
+  auto at=[&](float r,float u,RGB& c){
+   float sheen=sr(14*u+2*eta+inc),base=sr(7*u+eta-.66f*inc);
+   RGB cold=tint.cool(mix(marine,mint,.27f+.58f*base),.69f);
+   RGB hot=tint.warm(mix(RGB{1,.054f,.012f},warm,.09f+.87f*sheen),.74f);
+   float r2=r*r,r6=cube(r2),r12=sq(r6)/6;
+   V q=view.project({r2*cosf(2*u+eta)-r12*cosf(12*u+eta),r2*sinf(2*u+eta)+r12*sinf(12*u+eta),(4.f/7)*r6*r*cosf(7*u+eta)});
+   float crest=ga((r-1.02f)*54),flame=sat(sunlit-.86f*r+.50f*base-.25f*sheen+.23f*hymn);
+   float bands=sr(59*r+4*sheen+inc*2);
+   c=mix(mix(cold,hot,flame),pearl,.27f*crest+.07f*sheen);
+   c=c*(lamp*(.68f+.51f*sheen+.63f*base)*(.82f+.34f*q.z)*(.5f+.53f*r)*(.72f+.75f*bands));
+   return q;
+  };
+  const int fine=max(1,int(8*netting+.5f));
+  // The disc |w| <= rad is |zeta| <= R, and R stays below 1.66.
+  const float step=.1f/fine,R=powf(rad,3.5f),most=1.66f,h=.008f;
+  // The thin lines share one amount of light, however many they are.
+  const float bold=fine>1?.07f:.196f,thin=.126f/max(1,fine-1);
+  for(int family=0;family<2;family++)for(int k=0;k*step<R;k++){
+   float b=k*step,T=sqrtf(R*R-b*b);
+   // A line comes in at the rim from nothing.
+   float weight=(k%fine?thin:bold)*sat((R-b)/step);
+   int n=k?2*(int(sqrtf(most*most-b*b)/h)+1):600;
+   // One group to a line, so that a new line leaves the others paired.
+   mark(1000+2*k+family);
+   for(int m=0;m<7;m++){
+    V prev{};RGB pc{};
+    for(int j=0;j<=n;j++){
+     float r,u;
+     if(k){
+      // zeta = b + i tau, or i times that in the second family.
+      float tau=T*(2.f*j/n-1);
+      r=powf(b*b+tau*tau,1.f/7);
+      u=(2.f/7)*(atan2f(tau,b)+family*(TAU/4)-.5f*eta+TAU*m);
+     }else{
+      // The lines through the centre are rays.
+      r=rad*sqrtf(j/(float)n);
+      u=(2.f/7)*((family+1)*(TAU/4)-.5f*eta+TAU*m);
+     }
+     RGB c;V q=at(r,u,c);
+     if(j)line(prev,q,(pc+c)*(.5f*weight));
+     prev=q;pc=c;
+    }
+   }
+  }
  }
  void composite(){
   mark(1);space();
@@ -916,7 +973,7 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting))return 6;
  if(const char* setting=getenv("ZOV_FINE")){
   char *end=nullptr;
   long v=strtol(setting,&end,10);
