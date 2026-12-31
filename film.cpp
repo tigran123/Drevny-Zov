@@ -72,6 +72,9 @@ static float netting=1;
 // This share of the light of the bright sheets in the fog of a sphere goes to
 // thin membranes drawn at full size. At 0 there are none.
 static float membrane=.7f;
+// This share of the light that the silk of a ribbon has in the sharpest of its
+// screens goes to fibres drawn along it at full size. At 0 there are none.
+static float fibre=.5f;
 struct Frame {
  int W,H;float t,U;Control a; Tint tint;
  Screen full,mid,low,fog,haze;
@@ -337,9 +340,10 @@ struct Frame {
   sun(gx,gy, gain*(.52f+.95f*swell+.65f*a.word+2.7f*ember)*(.57f+.43f*a.mid),1.67f+1.82f*ember,mix(pearl,warm,.23f+.77f*ember));
  }
  // Photons distributed across ribbons. Local coordinates are in frame heights.
- void glow(V q,RGB c,bool wide=false){
+ // `sharp` is the part kept of the light in the sharpest of the three screens.
+ void glow(V q,RGB c,bool wide=false,float sharp=1){
   float x=.5f*W+H*q.x,y=H*(.5f-q.y);
-  mid.point(x*.5f-.25f,y*.5f-.25f,c*.17f);
+  mid.point(x*.5f-.25f,y*.5f-.25f,c*(.17f*sharp));
   low.point(x*.25f-.375f,y*.25f-.375f,c*.013f);
   if(wide)haze.point(x*.0625f-.46875f,y*.0625f-.46875f,c*.0014f);
  }
@@ -373,8 +377,28 @@ struct Frame {
   float bead=-.24f+(n==3?.167f:n==7?.114f:.218f)*dt;
   float beat=.81f+.20f*a.mid+.105f*a.kick+.043f*a.metal;
   float amp=gain*beat*magic*(1.f+.35f*sm(dt,2,16)+.35f*late);
+  // The silk resolved into fibres, the lines v=const. Each is a pixel wide
+  // whatever the frame size, so a taller frame tells more of them apart. A
+  // fibre lies anywhere within its own strip of the width and has the light
+  // that the silk of the strip gave up, so the fibres carry the stripes and
+  // the seams of the silk. A few are bright and most are faint. Along each the
+  // light gathers into long streaks, which drift the way the bead goes.
+  enum{FIBRES=128};
+  const int NF=fibre>0?FIBRES:0;
+  struct Fibre{float v,light,phase,rate;int turns;};
   for(int layer=0;layer<J;layer++){
-   V prev[158];RNG rng{477};
+   V prev[158+FIBRES];RNG rng{477};
+   Fibre fibres[FIBRES];
+   RNG lot{uint32_t(6151+97*n+layer)};
+   float sum=0;
+   for(int k=0;k<NF;k++){
+    Fibre& th=fibres[k];
+    th.v=-1+2*(k+lot.num())/NF;
+    th.light=.08f+powf(lot.num(),5);sum+=th.light;
+    th.phase=TAU*lot.num();th.turns=1+int(4*lot.num());
+    th.rate=th.turns*(.08f+.25f*lot.num());
+   }
+   for(int k=0;k<NF;k++)fibres[k].light*=NF/sum;
    auto centre=[&](float u){
     float a0=u*(2/J),b0=n*u/J+phi+layer*PI;
     float R=1+arm*cosf(b0);
@@ -407,9 +431,9 @@ struct Frame {
     float x0=.59f*sr(b-.72f*wind)+.52f*caust +.158f*sinf(ang-wind);
     float v0=.21f*sinf(2*b+phase);
     float lumi=base*(.29f+1.45f*radi)*H*H/(N*MM*J);
-    for(int j=0;j<=MM+22;j++){
-     bool edge=j>MM;
-     float v=edge? (j-MM-1)/10.5f-1 : 2.f*j/MM-1;
+    for(int j=0;j<=MM+22+NF;j++){
+     bool edge=j>MM,thread=j>MM+22;
+     float v=thread? fibres[j-MM-23].v : edge? (j-MM-1)/10.5f-1 : 2.f*j/MM-1;
      if(edge && j==MM+22)v=.96f;
      float k=1-v*v,qv=2.8f*v+v0;
      V model=c+A*v+F*(v*v*.43f+.14f*sinf(qv*2+b*2-.76f*wind));
@@ -421,12 +445,28 @@ struct Frame {
      float line1=ga((v-.76f-v0)*38);
      float line2=ga((v+.71f+v0)*62);
      col=mix(col,mix(pearl,honey,fire),.23f*line1+.49f*line2+.23f*caust);
-     if(!edge){
+     if(!edge||thread){
       float stripe=sr(23*v+2*v0+1.6f*sinf(5*v+b));
       float density=(.119f*k+.058f+.063f*stripe+.73f*line1+.36f*line2);
-      glow(p,col*(lumi*density),true);
+      if(!thread)glow(p,col*(lumi*density),true,1-fibre);
+      else{
+       const Fibre& th=fibres[j-MM-23];
+       // The streaks leave the light of the whole fibre as it was.
+       float streak=.25f+2*sq(sr(th.turns*ang+th.phase-th.rate*dt));
+       // MM/NF points of the silk to a fibre, and a point of the half-size
+       // screen is worth four of the full one.
+       float e=lumi*density*(4*.17f*fibre*MM/NF)*th.light*streak;
+       int l=j-MM+M;
+       if(i){
+        // This much light whatever the length of the step on the screen, as
+        // for the silk. line() takes the light of a pixel of length.
+        float len=H*hypotf(p.x-prev[l].x,p.y-prev[l].y);
+        line(prev[l],p,col*(e/(U*max(len,.001f))));
+       }
+       prev[l]=p;
+      }
      }
-     if(edge||j==MM||j==0){
+     if(!thread&&(edge||j==MM||j==0)){
       int l=j<MM?0:j-MM+M;
       float power=(edge?.068f:.75f)*(.47f+.65f*sr(v*19+ang*4+rot))+line1*.10f;
       if(j==MM+22)power=.27f;
@@ -1058,7 +1098,7 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre))return 6;
  if(const char* setting=getenv("ZOV_FINE")){
   char *end=nullptr;
   long v=strtol(setting,&end,10);
