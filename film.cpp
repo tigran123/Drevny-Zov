@@ -39,6 +39,8 @@ struct View {
   float k=scale/max(.22f,1-depth*q.z);
   return {q.x*k+x0,q.y*k+y0,q.z};
  }
+ // How many times larger a thing is at this depth than at the centre.
+ float near(float z)const{return 1/max(.22f,1-depth*z);}
 };
 // Cubic interpolation of a fixed lattice. The lattice moves with the flow.
 float texture[512][512];
@@ -80,6 +82,9 @@ static float fibre=.5f;
 // none.
 static float grit=.35f;
 inline uint32_t mingle(uint32_t x){x^=x>>16;x*=0x7feb352dU;x^=x>>15;x*=0x846ca68bU;x^=x>>16;return x;}
+// Distance sizes the dust of every scene and the rings of the tunnel this
+// strongly. At 0 a grain and a ring are as large near as far.
+static float deep=1;
 // The page of formulae has this many times its usual light. At 0 there is no
 // page. page.pgm holds it, white on black, as page.py typesets it.
 static float leaf=1;
@@ -104,9 +109,12 @@ struct Frame {
  Screen full,mid,low,fog,haze;
  float fade=1;
  int K=1;float fill=1;
+ // Dust at the middle distance of a scene has this part of its former size.
+ float small=1;
  Frame(int w,int f):W(w),H(w*9/16),t((f+.5f)/fps),U(H/720.f),a(ctrl[f]),tint(palette[f]),full(W,H),mid(W/2,H/2),low(W/4,H/4),fog(W/8,H/8),haze(W/16,H/16){
   K=fineness?fineness:max(1,(int)ceilf(U-.001f));
   fill=1.f/(K*K);
+  small=powf(.6f,deep);
  }
  // Dust, lines, suns and stars are drawn sharp at full size. With an open
  // shutter they are taped instead and drawn by sweep(). mark() opens a group.
@@ -127,19 +135,56 @@ struct Frame {
    }
   }
  }
- void dust(float x,float y,float e,RGB c,float s=.5f){
-  float X=x*H+W*.5f,Y=(.5f-y)*H;
-  if(tape){tape->push_back({DUST,0,X,Y,0,0,s*U,0,c*(e*U*U)});return;}
-  if(s*U<.65f)full.point(X,Y,c*(e*U*U));
-  else full.spot(X,Y,s*U,c*(e*U*U));
+ // Dust and the rings of the tunnel have their size in space, so they are
+ // larger near than far. A thing is `m` times larger where it is than at the
+ // middle distance of its scene. Most scenes have little perspective, and `p`
+ // is the power that makes it tell. This gives the size to draw the thing at,
+ // as a multiple of its size at the middle distance. 0 stands for no sizing.
+ float sized(float m,float p)const{return deep>0?min(8.f,powf(m,p*deep)):0;}
+ // `g` is what sized() gives. A grain at the middle distance has `small` of
+ // its former size, and a far one is a dot .8 pixel in radius unless it was
+ // smaller still, so a tall frame shows the dust as sharp sparks. A grain keeps
+ // its light until the middle distance, and nearer it has g times the light.
+ void dust(float x,float y,float e,RGB c,float s=.5f,float g=0){
+  float X=x*H+W*.5f,Y=(.5f-y)*H,r=s*U;
+  if(g>0){
+   if(g>1)e*=g;
+   g*=small;
+   r=g>1?r*g:max(r*g,min(r,.8f));
+  }
+  if(tape){tape->push_back({DUST,0,X,Y,0,0,r,0,c*(e*U*U)});return;}
+  if(r<.65f)full.point(X,Y,c*(e*U*U));
+  else full.spot(X,Y,r,c*(e*U*U));
  }
- void line(V a,V b,RGB c,float radius=1){
+ // The n samples of a line `w` pixels wide, each with the light c. Across the
+ // line the light falls off as (1-(d/a)^2)^2, whose variance is a^2/7. A row of
+ // points has 1/6, and it is the line of one pixel.
+ void broad(float x,float y,float dx,float dy,float l,int n,RGB c,float w){
+  float a=sqrtf((w*w-1)*(7/6.f));
+  int m=min(19,max(1,(int)ceilf(a/.7f)-1));
+  float d=a/(m+1),nx=-dy/l*d,ny=dx/l*d,sum=0;
+  float weight[39];
+  for(int k=-m;k<=m;k++)sum+=weight[k+m]=sq(1-sq(k/float(m+1)));
+  for(int k=-m;k<=m;k++){
+   RGB e=c*(weight[k+m]/sum);
+   float ox=x+k*nx,oy=y+k*ny;
+   for(int i=0;i<n;i++){float h=(i+.5f)/n;full.point(ox+h*dx,oy+h*dy,e);}
+  }
+ }
+ // `g` is the width of the line in 2160ths of the height of the frame, where
+ // it is more than one. A line is never thinner than a pixel. One that is g
+ // times as wide has g times the light, so a wide line is as bright across
+ // its width as the hairline of a 3840x2160 frame.
+ void line(V a,V b,RGB c,float radius=1,float g=0){
   float x=W*.5f+a.x*H,y=H*(.5f-a.y),dx=(b.x-a.x)*H,dy=(a.y-b.y)*H;
-  if(tape){tape->push_back({LINE,0,x,y,x+dx,y+dy,0,0,c*(radius*U)});return;}
+  float w=1;
+  if(g>1){c=c*g;w=max(1.f,g*U*(1/3.f));}
+  if(tape){tape->push_back({LINE,0,x,y,x+dx,y+dy,w,0,c*(radius*U)});return;}
   float l=sqrtf(dx*dx+dy*dy);
   if(l<.001f||l>H*.2f)return;
   int n=int(1.32f*l)+1;
   c=c*(radius*U*l/n);
+  if(w>1){broad(x,y,dx,dy,l,n,c,w);return;}
   for(int i=0;i<n;i++){float h=(i+.5f)/n;full.point(x+h*dx,y+h*dy,c);}
  }
  void flare(float X,float Y,float gain,RGB tone,float rad){
@@ -163,24 +208,25 @@ struct Frame {
    break;}
   case LINE:{
    // c is the light per pixel of length, as in line().
-   auto segment=[&](float x,float y,float x1,float y1,RGB c){
+   auto segment=[&](float x,float y,float x1,float y1,RGB c,float w){
     float dx=x1-x,dy=y1-y,l=sqrtf(dx*dx+dy*dy);
     if(l<.001f||l>far)return false;
     int n=int(1.32f*l)+1;
     c=c*(l/n);
+    if(w>1){broad(x,y,dx,dy,l,n,c,w);return true;}
     for(int i=0;i<n;i++){float h=(i+.5f)/n;full.point(x+h*dx,y+h*dy,c);}
     return true;
    };
    float travel=sqrtf(max(sq(b.x-a.x)+sq(b.y-a.y),sq(b.x1-a.x1)+sq(b.y1-a.y1)));
    if(travel>far){
-    segment(a.x,a.y,a.x1,a.y1,a.c*(.5f*w));
-    segment(b.x,b.y,b.x1,b.y1,b.c*(.5f*w));
+    segment(a.x,a.y,a.x1,a.y1,a.c*(.5f*w),a.s);
+    segment(b.x,b.y,b.x1,b.y1,b.c*(.5f*w),b.s);
     break;
    }
    int m=1+int(1.32f*travel);
    for(int k=0;k<m;k++){
     float h=(k+.5f)/m;
-    segment(mix(a.x,b.x,h),mix(a.y,b.y,h),mix(a.x1,b.x1,h),mix(a.y1,b.y1,h),mix(a.c,b.c,h)*(w/m));
+    segment(mix(a.x,b.x,h),mix(a.y,b.y,h),mix(a.x1,b.x1,h),mix(a.y1,b.y1,h),mix(a.c,b.c,h)*(w/m),mix(a.s,b.s,h));
    }
    break;}
   case SUN:{
@@ -407,6 +453,9 @@ struct Frame {
    for(int k=0;k<112;k++){
     float rz=gen.gau()*.12f,gl=gen.num(),seed=gen.num(),fl=gen.num()*TAU;
     float z=z0+rz*(1.16f-.84f*focus);
+    // In the smoke the dust is as soft as it was. It grows sharp, and takes
+    // its size from its distance, as the light gathers.
+    float size=focus>0?sized(1+.43f*z,3*focus):0,soft=focus>0?.5f*powf(small,focus-1):.5f;
     V prev;
     for(int i=0;i<=320;i++){
      float u=(i-160)*.00565f;
@@ -425,7 +474,7 @@ struct Frame {
      prev=now;
      float grit=gen.num();
      float jitter=gen.sym();
-     if(grit>.65f)dust(u+.012f*sinf(fl+q*.12f+i),y+jitter*.065f*(.7f+.4f*cosf(fl+.14f*q)),gain*sq(grit)*(.022f+.95f*quart(sq(sq(grit))))*sr(.53f*q+i+fl)*(.38f+.90f*a.metal)*(.34f+.54f*ed),col);
+     if(grit>.65f)dust(u+.012f*sinf(fl+q*.12f+i),y+jitter*.065f*(.7f+.4f*cosf(fl+.14f*q)),gain*sq(grit)*(.022f+.95f*quart(sq(sq(grit))))*sr(.53f*q+i+fl)*(.38f+.90f*a.metal)*(.34f+.54f*ed),col,soft,size);
     }
    }
   }
@@ -570,7 +619,7 @@ struct Frame {
       float rv=rng.gau(),rv1=rng.gau(),e=rng.num();
       V p=cam.project(c+A*rv+F*(rv1*(.51f+.22f*cosf(wind+4*rv))+rv*rv*.27f));
       float factor=(.046f+.61f*quart(e)+3*quart(quart(e)))*(.34f+.64f*a.metal)*sr(dt*.8f+7*rv);
-      dust(p.x,p.y,base*factor,mix(c0,silk,sat(x0+.28f)),.52f+.39f*e);
+      dust(p.x,p.y,base*factor,mix(c0,silk,sat(x0+.28f)),.52f+.39f*e,sized(cam.near(p.z),2));
     }
    }
    sun(light.x,light.y,gain*(4.62f+1.4f*a.word+1.04f*a.kick),2.76f,n==2&&layer==0?tint.cool(ice):tint.warm(warm));
@@ -733,7 +782,7 @@ struct Frame {
      float mg=g.num(),w=g.gau(),w0=g.gau();
      if(mg>.53f){
        V d=cam.project(model*(1+.13f*w)+V{0,0,.21f*w0});
-       dust(d.x,d.y,energy*(.062f+.90f*quart(sq(mg)))*sr(w*32+phi*4),tone);
+       dust(d.x,d.y,energy*(.062f+.90f*quart(sq(mg)))*sr(w*32+phi*4),tone,.5f,sized(cam.near(d.z),7));
      }
     }
   }
@@ -764,7 +813,8 @@ struct Frame {
       if(i)line(prev,q,col*(e*power*(.093f+2.15f*h)));
       prev=q;
       float gl=g.num();
-      if(gl>.91f)dust(q.x,q.y,e*h*(.38f+5*quart(quart(sq(gl)))),mix(cc,pearl,.45f));
+      // As if seen with the perspective of the rings.
+      if(gl>.91f)dust(q.x,q.y,e*h*(.38f+5*quart(quart(sq(gl)))),mix(cc,pearl,.45f),.5f,sized(1/(1-.092f*q.z),7));
     }
   }
   sun(o.x,o.y,gain*(1+3*a.mid+4*a.word),1.84f+1.76f*radius,cc);
@@ -866,7 +916,7 @@ struct Frame {
        float xa=ra*cosf(ta),za=ra*sinf(ta);
        float ca=sr(s*.34f+4*xa+2*cosf(3*ta+.42f*s)+ra*16);
        V d=cam.project({xa,ripple(ra)+.023f*ca*ra+.018f*sinf(4*xa+5*za+.57f*s)*ra,za});
-       dust(d.x,d.y,e*sr(4*theta+10*r+s*.74f)*5,tone);
+       dust(d.x,d.y,e*sr(4*theta+10*r+s*.74f)*5,tone,.5f,sized(cam.near(d.z),1));
       }
      }
     }
@@ -893,7 +943,8 @@ struct Frame {
     RGB col=mix(ice,honey,k);
     float shine=amp*.19f*quart(k)*sq(1-u)*(.36f+.64f*sr(11*u+p-s*1.3f));
     if(i)line(prev,q,col*shine);
-    if(g.num()<.095f)dust(q.x,q.y,shine*9,col);
+    // The trails fall at the middle distance.
+    if(g.num()<.095f)dust(q.x,q.y,shine*9,col,.5f,sized(1,1));
     prev=q;
    }
   }
@@ -1020,6 +1071,9 @@ struct Frame {
    }
   }
   // Material rings and dust are fixed in space. The camera moves past them.
+  // A ring is a 2160th of the height of the frame thick at this depth, and as
+  // many times thicker as it is nearer. The dust has its middle size there.
+  const float middle=2.5f;
   for(int j=-6;j<=40;j++){
    float level=(j+.25f)/.83f,depth=level-speed;
    mark(400+j);
@@ -1036,12 +1090,12 @@ struct Frame {
      float tone=sr(3*theta+level+turn);
      RGB col=mix(mix(ice,lilac,tone),honey,sat(.32f*hot+grav-.34f+.47f*v));
      float e=strength*(.16f+sq(sr(7*theta+level*.37f+rr*.81f)))*(.18f+.73f*hot)*(.45f+.72f*a.hi);
-     if(i)line(last,q,col*(e*.42f));
+     if(i)line(last,q,col*(e*.42f),1,sized(middle/max(q.z,.63f),1));
      last=q;
      float rn=g.num(),mag=g.num();
      if(rn>.43f){
       V dot=project(level+rn-.59f,theta,bias+mag-.36f,v);
-      dust(dot.x,dot.y,e*mag*mag*(.87f+1.62f*a.metal),col);
+      dust(dot.x,dot.y,e*mag*mag*(.87f+1.62f*a.metal),col,.5f,sized(middle/max(dot.z,.63f),1));
      }
     }
    }
@@ -1109,7 +1163,7 @@ struct Frame {
       V seed=V{g.gau(),g.gau(),g.gau()};
       V pt=view.project(x+seed*(.051f+.045f*base));
       float e=g.num();
-      dust(pt.x,pt.y,power*(.04f+1.64f*quart(sq(e)))*sr(s+e*42+u+1.5f*k)*(.71f+a.metal),mix(c,silk,.4f));
+      dust(pt.x,pt.y,power*(.04f+1.64f*quart(sq(e)))*sr(s+e*42+u+1.5f*k)*(.71f+a.metal),mix(c,silk,.4f),.5f,sized(view.near(pt.z),3));
      }
     }
   }
@@ -1244,7 +1298,7 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre)||!number("ZOV_PAGE",4,leaf)||!number("ZOV_GRAINS",1,grit))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane)||!number("ZOV_FIBRES",1,fibre)||!number("ZOV_PAGE",4,leaf)||!number("ZOV_GRAINS",1,grit)||!number("ZOV_DEPTH",2,deep))return 6;
  if(leaf>0&&!loadPage()){
   fprintf(stderr,"page.pgm is missing or is not an 8-bit PGM. python3 page.py makes it, ZOV_PAGE=0 does without it\n");
   return 7;
