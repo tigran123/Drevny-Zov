@@ -343,11 +343,24 @@ void return_of_light(Screen& b,Cam c){
  float S=b.h/720.f;
  float energy=ease((dt+.1f)/.38f)*(.09f+.51f*expf(-t*.29f)+.46f*c.a.mid);
  float scale=.009f+.46f*(1-expf(-t*.62f))+.046f*t;
- RNG g{1227};
  float a=.42f+.80f*ease(t/4.8f);
  float ct=cosf(a),st=sinf(a);
- for(int i=0;i<84500;i++){
-   float h=g.gau(),u=g.num(),j=g.sym(),q=g.num(),k=g.gau(),ph=g.num()*TAU;
+ // With the deep field the galaxy is resolved into stars. Its 84,500 grains
+ // keep three fifths of their light and are as small in pixels in any frame
+ // as they were at 720 lines. The rest of the light goes to a million fainter
+ // stars along the same seven arms, .8 pixel in radius, with the law of the
+ // deep field below the faintest grain. The whole gives the light it gave.
+ const int grains=84500,faint=int(1000000*myriad);
+ const bool deep=faint>0;
+ const float share=.4f,least=.07f;
+ // .078 is the mean of the grains' law, -log(least)/(1-least) that of 1/mix(least,1,q).
+ const float unit=deep?share*grains*.078f*(1-least)/(-logf(least)*faint):0;
+ RNG g{1227},far{640007};
+ for(int n=0;n<grains+faint;n++){
+   const bool grain=n<grains;
+   const int i=grain?n:n-grains;
+   RNG& from=grain?g:far;
+   float h=from.gau(),u=from.num(),j=from.sym(),q=from.num(),k=from.gau(),ph=from.num()*TAU;
    float r=powf(u,.64f)*(1+.045f*k);
    float arm=(i%7)*TAU/7.f;
    float theta=arm+1.7f+2.98f*r+.16f*h*(.18f+u)+.11f*sqrtf(t)*j+.38f*t/(.35f+r);
@@ -360,6 +373,10 @@ void return_of_light(Screen& b,Cam c){
    float twink=sq(sinf(ph+dt*(.54f+.24f*h)));
    float size=S*(.42f+.32f*sq(q)+.57f*u*scale);
    float bright=(.028f+.098f*sq(q)+.88f*powf(q,50))*(.36f+.94f*twink)*energy*S*S;
+   if(deep){
+    size=grain?max(.8f,size/S):.8f;
+    bright=grain?bright*(1-share):unit/mix(least,1.f,q)*(.36f+.94f*twink)*energy*S*S;
+   }
    bright*=(1.3f+5.6f*ease(t*.78f))*ease(t*2.f)*(.26f+.84f*c.a.hi+.6f*c.a.metal);
    b.spot(xx,yy,size,col*bright);
  }
