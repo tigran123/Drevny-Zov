@@ -69,6 +69,9 @@ static float shutter=0;
 // The net of curvature lines on the surface of «Имя» has this many times its
 // usual number of lines. At 0 there is no net.
 static float netting=1;
+// This share of the light of the bright sheets in the fog of a sphere goes to
+// thin membranes drawn at full size. At 0 there are none.
+static float membrane=.7f;
 struct Frame {
  int W,H;float t,U;Control a; Tint tint;
  Screen full,mid,low,fog,haze;
@@ -441,6 +444,79 @@ struct Frame {
    sun(light.x,light.y,gain*(4.62f+1.4f*a.word+1.04f*a.kick),2.76f,n==2&&layer==0?tint.cool(ice):tint.warm(warm));
   }
  }
+ // The bright sheets in the fog of a sphere, drawn again at full size as thin
+ // membranes. A sheet is the surface v=0 of the field marched in sphere(), and
+ // the fog spreads its light over a wide band around it. Here the band is a
+ // pixel and a half thick whatever the frame size, with the density
+ // (1+x^2)^(-3/2), x=v/w. Between two depths v is taken as linear, which gives
+ // the light of a step exactly however thin the band is, so a sheet seen
+ // edge-on has a sharp rim. The fog in front dims a membrane as it dims its
+ // own light.
+ template<class Rot> void membranes(V o,float radius,Rot rot,float f,float shift,float offset,float shear,float bias,RGB ca,RGB cb,RGB cc,float gain){
+  enum{MOST=26*9};
+  const int N=26*(min(K,8)+1);
+  const float sub=N/52.f,h=2.f/N,SZ=radius*H,OX=.5f*W+o.x*H,OY=H*(.5f-o.y);
+  // v changes by about 1.2 f over one radius, so w is .8 pixel.
+  const float w=.96f*f/SZ,iw=1/w;
+  // A sheet seen face-on gives the light it has in the fog.
+  const float amount=.41f*(PI/13.9f)/(2*w*sub),thin=.59f/sub;
+  V d=rot({0,0,f}),e=rot({f/SZ,0,0});
+  Twist ex(e.x),ey(e.y),ez(e.z);
+  alignas(32) float Z[MOST+8],Cx[MOST+8],Sx[MOST+8],Cy[MOST+8],Sy[MOST+8],Cz[MOST+8],Sz[MOST+8];
+  alignas(32) float A[MOST+8],Wt[MOST+8],W2[MOST+8],Cc[MOST+8],X[MOST+8],Sq[MOST+8],Q0[MOST+8],Q1[MOST+8],Q2[MOST+8],At[MOST+8];
+  for(int k=0;k<=N;k++){
+   float z=-1+k*h;Z[k]=z;
+   Cx[k]=cosf(z*d.x);Sx[k]=sinf(z*d.x);Cy[k]=cosf(z*d.y);Sy[k]=sinf(z*d.y);Cz[k]=cosf(z*d.z);Sz[k]=sinf(z*d.z);
+  }
+  auto step=[](Twist& p,const Twist& v){float t=p.c*v.c-p.s*v.s;p.s=p.s*v.c+p.c*v.s;p.c=t;};
+  for(int J=max(0,(int)ceilf(OY-SZ));J<=min(H-1,(int)floorf(OY+SZ));J++){
+   float y=(J-OY)/SZ,half=SZ*sqrtf(max(0.f,1-y*y));
+   int first=max(0,(int)ceilf(OX-half)),last=min(W-1,(int)floorf(OX+half));
+   if(first>last)continue;
+   V p=rot({(first-OX)/SZ,-y,0})*f;
+   Twist bx(p.x+shift),by(p.y+offset),bz(p.z-.68f*shift);
+   for(int I=first;I<=last;I++,step(bx,ex),step(by,ey),step(bz,ez)){
+    float x=(I-OX)/SZ,r2=x*x+y*y;
+    if(r2>=1)continue;
+    // The part of the ray inside the sphere.
+    int k0=max(0,int((1-sqrtf(1-r2))/h)),k1=N-k0;
+    const float bxc=bx.c,bxs=bx.s,byc=by.c,bys=by.s,bzc=bz.c,bzs=bz.s,tone=.48f+.27f*x;
+    // The field of sphere() at every depth.
+    for(int k=k0;k<=k1;k++){
+     float cx=bxc*Cx[k]-bxs*Sx[k],sx=bxs*Cx[k]+bxc*Sx[k];
+     float cy=byc*Cy[k]-bys*Sy[k],sy=bys*Cy[k]+byc*Sy[k];
+     float cz=bzc*Cz[k]-bzs*Sz[k],sz=bzs*Cz[k]+bzc*Sz[k];
+     float g=sx*cy+sy*cz+sz*cx,g2=cx*sy+cy*sz+cz*sx;
+     float r=r2+Z[k]*Z[k];
+     float v=g+shear*(r-.55f)+bias;
+     float shell=fastbell((r-.55f-.109f*g2)*6.2f);
+     float soft=ga(v*3.64f),edge=ga(v*13.9f);
+     float envelope=min(1.f,max(0.f,6*(1-r)));
+     float weight=(.22f+.99f*shell)*envelope*(.87f+.37f*Z[k]);
+     A[k]=(.006f+.068f*soft+.41f*edge)*weight;
+     Wt[k]=weight;W2[k]=shell*envelope;
+     Cc[k]=min(1.f,max(0.f,tone+.33f*g2-.13f*cy));
+     float xi=v*iw;
+     X[k]=xi;Sq[k]=sqrtf(1+xi*xi);
+    }
+    for(int k=k0;k<k1;k++){
+     // The integral of the density over the step, divided by the step.
+     float band=(1+Sq[k]*Sq[k+1]-X[k]*X[k+1])/((Sq[k]+Sq[k+1])*Sq[k]*Sq[k+1]);
+     float q=band*.5f*(Wt[k]+Wt[k+1]),c=.5f*(Cc[k]+Cc[k+1]);
+     Q0[k]=q-q*c;Q1[k]=q*c;
+     Q2[k]=band*.5f*(W2[k]+W2[k+1]);
+     At[k]=1-thin*.5f*(A[k]+A[k+1]);
+    }
+    // From the front to the back.
+    float s0=0,s1=0,s2=0,clear=1;
+    for(int k=k1-1;k>=k0;k--){
+     s0+=clear*Q0[k];s1+=clear*Q1[k];s2+=clear*Q2[k];
+     clear*=At[k];
+    }
+    full.at(I,J)+=(ca*s0+cb*s1+cc*(s2*(.37f/.41f)*.48f))*(gain*amount);
+   }
+  }
+ }
  // A spherical window in a periodic gyroid field, integrated from the
  // back to the front of the volume. Fixed midpoints keep the silhouettes stable.
  void sphere(V o,float radius,float phi,float heat,float gain,float omega){
@@ -470,7 +546,7 @@ struct Frame {
     if(r2>=1)continue;
     V p=rot({x,-y,-1+1.f/N})*f;
     Twist px(p.x+shift),py(p.y+offset),pz(p.z-.68f*shift);
-    float d0=0,d1=0,d2=0;
+    float d0=0,d1=0,d2=0,e0=0,e1=0;
     for(int k=0;k<N;k++){
      float z=-1+(2*k+1.f)/N;
      float r=r2+z*z;
@@ -486,17 +562,24 @@ struct Frame {
       float att=1-.59f*a;
       d0=d0*att+a*(1-c);d1=d1*att+a*c;
       d2=d2*att+.37f*edge*shell*envelope;
+      // The part of the light that comes from the bright sheets alone.
+      float b=.41f*edge*(.22f+.99f*shell)*envelope*(.87f+.37f*z);
+      e0=e0*att+b*(1-c);e1=e1*att+b*c;
      }
      auto step=[](Twist& p,const Twist& v){float t=p.c*v.c-p.s*v.s;p.s=p.s*v.c+p.c*v.s;p.c=t;};
      step(px,tx);step(py,ty);step(pz,tz);
     }
     RGB color=ca*d0+cb*d1+cc*(d2*.48f);
     color=color*(.32f*gain*ht*pitch*pitch);
-    mid.point(ox+i*pitch-.5f,oy+j*pitch-.5f,color*.77f);
+    // The membranes take their share from the sharpest of the three screens.
+    RGB sheets=(ca*e0+cb*e1+cc*(d2*.48f))*(-membrane*.32f*gain*ht*pitch*pitch);
+    mid.point(ox+i*pitch-.5f,oy+j*pitch-.5f,(membrane>0?color+sheets:color)*.77f);
     low.point((ox+i*pitch)*.5f-.5f,(oy+j*pitch)*.5f-.5f,color*.052f);
     haze.point((ox+i*pitch)*.125f-.5f,(oy+j*pitch)*.125f-.5f,color*.005f);
    }
   }
+  // With an open shutter each of the two instants gives half, as for the fog.
+  if(membrane>0)membranes(o,radius,rot,f,shift,offset,shear,.23f*omega-.09f,ca,cb,cc,.32f*gain*ht*.77f*membrane*(tape?.5f:1.f));
   // Broken rings of luminous dust orbit on a family of tilted planes.
   RNG g{3798};
   float gleam=gain*(.82f+.76f*a.hi+.3f*a.word);
@@ -975,7 +1058,7 @@ int main(int argc,char** argv){
   value=float(v);
   return true;
  };
- if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting))return 6;
+ if(!number("ZOV_TINT",1.4,tintStrength)||!number("ZOV_SHUTTER",1,shutter)||!number("ZOV_STARS",4,myriad)||!number("ZOV_NET",4,netting)||!number("ZOV_MEMBRANES",1,membrane))return 6;
  if(const char* setting=getenv("ZOV_FINE")){
   char *end=nullptr;
   long v=strtol(setting,&end,10);
