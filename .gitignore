@@ -1,8 +1,10 @@
-# Renders, audio and other generated files stay out of the repository
+# Renders, audio and other generated files stay out of the repository.
+# The master the film is made to is the one recording kept in it.
 *.mp4
 *.mkv
 *.mov
 *.flac
+!Drevny-zov-v2-cover1-master2.flac
 *.wav
 *.png
 *.rgb
